@@ -1,7 +1,10 @@
 //! zstd-extract: safely extracts a .tar.zst archive into a directory.
 //!
 //! Usage: zstd-extract [--max-size=<bytes>] <archive.tar.zst> <destination>
+//!        zstd-extract [--max-size=<bytes>] --decompress <file.zst> <output>
 //!        zstd-extract --version
+//!
+//! --decompress writes a plain zstd file to <output>, which must not exist. It is left partial on failure.
 //!
 //! Exit codes: 0 success, 1 invalid or unsafe archive, 2 usage error, 3 I/O error.
 //!
@@ -864,7 +867,7 @@ fn main() {
         return;
     }
     let mut max_size = u64::MAX;
-    if args.len() == 4 && args[1].starts_with(b"--max-size=") {
+    if args.len() > 3 && args[1].starts_with(b"--max-size=") {
         let p = &args[1][11..];
         if p.is_empty() || !p.iter().all(u8::is_ascii_digit) {
             fail(EXIT_USAGE, "invalid --max-size");
@@ -875,9 +878,18 @@ fn main() {
             .unwrap_or_else(|| fail(EXIT_USAGE, "invalid --max-size"));
         args = &args[1..];
     }
+    let raw = args.len() == 4 && args[1] == b"--decompress";
+    if raw {
+        args = &args[1..];
+    }
     if args.len() != 3 {
         eprintln!("Usage: zstd-extract [--max-size=<bytes>] <archive.tar.zst> <destination>");
+        eprintln!("       zstd-extract [--max-size=<bytes>] --decompress <file.zst> <output>");
         exit(EXIT_USAGE);
+    }
+    if raw {
+        decompress(open_input(&args[1]), &args[2], max_size);
+        return;
     }
 
     let mut dl = args[2].len();
@@ -914,12 +926,7 @@ fn main() {
         ),
     }
 
-    let f = File::open(to_path(args[1].clone())).unwrap_or_else(|e| {
-        fail(
-            EXIT_IO,
-            format!("cannot open {}: {}", lossy(&args[1]), err_str(&e)),
-        )
-    });
+    let f = open_input(&args[1]);
     let mut ctx = Ctx {
         dest,
         last_parent: None,
@@ -928,6 +935,34 @@ fn main() {
         link_steps: 0,
     };
     extract(&mut ctx, f, max_size);
+}
+
+fn open_input(path: &[u8]) -> File {
+    File::open(to_path(path.to_vec())).unwrap_or_else(|e| {
+        fail(
+            EXIT_IO,
+            format!("cannot open {}: {}", lossy(path), err_str(&e)),
+        )
+    })
+}
+
+/// writes a plain zstd file's content to a new file
+fn decompress(f: File, out: &[u8], max_size: u64) {
+    let mut w = create(&to_path(out.to_vec()), false).unwrap_or_else(|e| {
+        fail(
+            EXIT_IO,
+            format!("cannot create {}: {}", lossy(out), err_str(&e)),
+        )
+    });
+    let mut r = Reader::new(f, max_size);
+    while r.fill() {
+        if let Err(e) = w.write_all(&r.out[..r.out_len]) {
+            fail(
+                EXIT_IO,
+                format!("cannot write {}: {}", lossy(out), err_str(&e)),
+            );
+        }
+    }
 }
 
 /// reads into buf, retrying on EINTR

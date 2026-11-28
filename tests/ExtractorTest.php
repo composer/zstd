@@ -279,18 +279,7 @@ class ExtractorTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string}>
-     */
-    public static function provideDecompressMethods(): array
-    {
-        $methods = self::provideMethods();
-        unset($methods[Extractor::METHOD_BUNDLED]);
-
-        return $methods;
-    }
-
-    /**
-     * @dataProvider provideDecompressMethods
+     * @dataProvider provideMethods
      */
     public function testDecompress(string $method): void
     {
@@ -317,17 +306,14 @@ class ExtractorTest extends TestCase
         self::assertSame([], self::glob($this->tmp.'/.composer.phar*'), 'no temporary file is left');
     }
 
-    public function testDecompressDoesNotUseTheBundledBinary(): void
+    public function testDecompressFallsBack(): void
     {
         $archive = $this->writeArchive(TarBuilder::zstdFrame('x'));
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], self::bundledBinary());
+        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/missing');
         $extractor->decompress($archive, $this->tmp.'/out');
         self::assertSame(Extractor::METHOD_PHP, $extractor->getLastMethod());
         self::assertSame('x', file_get_contents($this->tmp.'/out'));
-
-        $this->expectException(ExtractionException::class);
-        $this->expectExceptionMessage('No extraction method is available');
-        (new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], self::bundledBinary()))->decompress($archive, $this->tmp.'/out');
+        self::assertSame([Extractor::METHOD_BUNDLED], array_keys($extractor->getUnavailableReasons()));
     }
 
     public function testDecompressTargetMustNotBeADirectory(): void

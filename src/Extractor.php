@@ -143,8 +143,8 @@ final class Extractor
     /**
      * Decompresses a plain zstd file (e.g. a .phar.zst), not a tar archive, to $target.
      *
-     * The bundled binary only extracts tar archives, so this uses the other methods in order. Data is decompressed
-     * in memory, then written next to $target and renamed over it, so $target is left alone on failure.
+     * Uses the methods in order like extract(). The output is written next to $target and renamed over it, so
+     * $target is left alone on failure.
      *
      * @throws ExtractionException
      */
@@ -159,34 +159,44 @@ final class Extractor
             throw new ExtractionException('Target '.$target.' is a directory');
         }
 
-        $method = null;
-        foreach ($this->getMethodOrder() as $candidate) {
-            if ($candidate !== self::METHOD_BUNDLED && $this->isAvailable($candidate)) {
-                $method = $candidate;
-                break;
+        $tmp = \dirname($target).'/.'.basename($target).'.'.bin2hex(random_bytes(4)).'.tmp';
+        try {
+            for ($method = $this->nextMethod(null); $method !== null; $method = $this->nextMethod($method)) {
+                if ($method === self::METHOD_BUNDLED) {
+                    if (!$this->bundled->decompress($archive, $tmp, $this->maxSize)) {
+                        $this->unavailable[$method] = (string) $this->bundled->getUnavailableReason();
+                        @unlink($tmp);
+                        continue;
+                    }
+                } else {
+                    switch ($method) {
+                        case self::METHOD_EXT_ZSTD:
+                            $data = ExtZstd::decompress(self::read($archive), $this->maxSize);
+                            break;
+                        case self::METHOD_ZSTD_CLI:
+                            $data = $this->cli->decompress($archive, $this->maxSize);
+                            break;
+                        default:
+                            $data = ZstdDecoder::decompress(self::read($archive), '', $this->maxSize);
+                    }
+                    if (@file_put_contents($tmp, $data) !== \strlen($data)) {
+                        throw new ExtractionException('Could not write '.$target);
+                    }
+                }
+                if (!@rename($tmp, $target)) {
+                    throw new ExtractionException('Could not write '.$target);
+                }
+                $this->lastMethod = $method;
+
+                return;
+            }
+        } finally {
+            if (file_exists($tmp)) {
+                @unlink($tmp);
             }
         }
-        if ($method === null) {
-            throw $this->noMethodException();
-        }
 
-        switch ($method) {
-            case self::METHOD_EXT_ZSTD:
-                $data = ExtZstd::decompress(self::read($archive), $this->maxSize);
-                break;
-            case self::METHOD_ZSTD_CLI:
-                $data = $this->cli->decompress($archive, $this->maxSize);
-                break;
-            default:
-                $data = ZstdDecoder::decompress(self::read($archive), '', $this->maxSize);
-        }
-
-        $tmp = \dirname($target).'/.'.basename($target).'.'.bin2hex(random_bytes(4)).'.tmp';
-        if (@file_put_contents($tmp, $data) !== \strlen($data) || !@rename($tmp, $target)) {
-            @unlink($tmp);
-            throw new ExtractionException('Could not write '.$target);
-        }
-        $this->lastMethod = $method;
+        throw $this->noMethodException();
     }
 
     /**

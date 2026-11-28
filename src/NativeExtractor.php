@@ -135,6 +135,26 @@ final class NativeExtractor
     }
 
     /**
+     * Decompresses a plain zstd file, which is not a tar archive.
+     *
+     * @param string $target a path which must not exist; it is left partial on failure
+     * @return bool false if the binary could not be used and the caller should fall back to another method
+     * @throws ExtractionException when the binary ran and rejected the file or failed to write it
+     */
+    public function decompress(string $file, string $target, int $maxSize): bool
+    {
+        if (!$this->isAvailable()) {
+            return false;
+        }
+        $result = $this->run([(string) $this->command, '--max-size='.$maxSize, '--decompress', $file, $target], 2);
+        if ($result === null) {
+            return $this->unavailable('could not start '.$this->command);
+        }
+
+        return $this->handleResult($result[0], $result[1]);
+    }
+
+    /**
      * The command to extract an archive, for running it with another process runner (e.g. asynchronously).
      *
      * It refers to the binary by path, as the open handle trick of extract() needs control over the child's file

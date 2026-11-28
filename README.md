@@ -89,8 +89,8 @@ Constructor arguments, all optional:
 detect a truncated download. It throws an `ExtractionException` otherwise.
 
 `$extractor->decompress($file, $target)` decompresses a plain zstd file that is not a tar archive (e.g. a
-`.phar.zst`) to `$target`, which is replaced once decompression succeeded. The bundled binary only extracts tar
-archives, so this uses the other methods, in memory, with the same `$maxSize`.
+`.phar.zst`) to `$target`, with the same methods and `$maxSize`. `$target` is only replaced once decompression
+succeeded.
 
 `Composer\Zstd\ZstdDecoder::decompress(string $data): string` can also be used on its own.
 
