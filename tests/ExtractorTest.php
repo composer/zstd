@@ -278,6 +278,66 @@ class ExtractorTest extends TestCase
         }
     }
 
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function provideDecompressMethods(): array
+    {
+        $methods = self::provideMethods();
+        unset($methods[Extractor::METHOD_BUNDLED]);
+
+        return $methods;
+    }
+
+    /**
+     * @dataProvider provideDecompressMethods
+     */
+    public function testDecompress(string $method): void
+    {
+        $content = str_repeat('phar', 50000);
+        $data = TarBuilder::zstdFrame(str_repeat('phar', 250)).pack('V', 0x184D2A5F).pack('V', 3).'abc'.TarBuilder::zstdFrame(str_repeat('phar', 49750), 17);
+        $archive = $this->writeArchive($data);
+        $target = $this->tmp.'/composer.phar';
+        file_put_contents($target, 'old');
+
+        $extractor = $this->extractor($method);
+        $extractor->decompress($archive, $target);
+        self::assertSame($method, $extractor->getLastMethod());
+        self::assertSame($content, file_get_contents($target));
+
+        foreach (['truncated' => substr($data, 0, -10), 'too large' => TarBuilder::zeroBomb(2 << 20)] as $case => $data) {
+            file_put_contents($target, 'old');
+            try {
+                $this->extractor($method, 1 << 20)->decompress($this->writeArchive($data), $target);
+                self::fail($case.' was accepted');
+            } catch (ExtractionException $e) {
+                self::assertSame('old', file_get_contents($target), $case.' leaves the target alone');
+            }
+        }
+        self::assertSame([], self::glob($this->tmp.'/.composer.phar*'), 'no temporary file is left');
+    }
+
+    public function testDecompressDoesNotUseTheBundledBinary(): void
+    {
+        $archive = $this->writeArchive(TarBuilder::zstdFrame('x'));
+        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], self::bundledBinary());
+        $extractor->decompress($archive, $this->tmp.'/out');
+        self::assertSame(Extractor::METHOD_PHP, $extractor->getLastMethod());
+        self::assertSame('x', file_get_contents($this->tmp.'/out'));
+
+        $this->expectException(ExtractionException::class);
+        $this->expectExceptionMessage('No extraction method is available');
+        (new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], self::bundledBinary()))->decompress($archive, $this->tmp.'/out');
+    }
+
+    public function testDecompressTargetMustNotBeADirectory(): void
+    {
+        mkdir($this->tmp.'/out');
+        $this->expectException(ExtractionException::class);
+        $this->expectExceptionMessage('is a directory');
+        $this->extractor(Extractor::METHOD_PHP)->decompress($this->writeArchive(TarBuilder::zstdFrame('x')), $this->tmp.'/out');
+    }
+
     public function testDefaultMethodOrderFallsBackToPhp(): void
     {
         $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_ZSTD_CLI, Extractor::METHOD_PHP], $this->tmp.'/missing', $this->tmp.'/missing-zstd');

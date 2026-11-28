@@ -141,6 +141,55 @@ final class Extractor
     }
 
     /**
+     * Decompresses a plain zstd file (e.g. a .phar.zst), not a tar archive, to $target.
+     *
+     * The bundled binary only extracts tar archives, so this uses the other methods in order. Data is decompressed
+     * in memory, then written next to $target and renamed over it, so $target is left alone on failure.
+     *
+     * @throws ExtractionException
+     */
+    public function decompress(string $archive, string $target): void
+    {
+        $this->lastMethod = null;
+        if (!is_file($archive)) {
+            throw new ExtractionException('Archive '.$archive.' does not exist');
+        }
+        clearstatcache(true, $target);
+        if (is_dir($target)) {
+            throw new ExtractionException('Target '.$target.' is a directory');
+        }
+
+        $method = null;
+        foreach ($this->getMethodOrder() as $candidate) {
+            if ($candidate !== self::METHOD_BUNDLED && $this->isAvailable($candidate)) {
+                $method = $candidate;
+                break;
+            }
+        }
+        if ($method === null) {
+            throw $this->noMethodException();
+        }
+
+        switch ($method) {
+            case self::METHOD_EXT_ZSTD:
+                $data = ExtZstd::decompress(self::read($archive), $this->maxSize);
+                break;
+            case self::METHOD_ZSTD_CLI:
+                $data = $this->cli->decompress($archive, $this->maxSize);
+                break;
+            default:
+                $data = ZstdDecoder::decompress(self::read($archive), '', $this->maxSize);
+        }
+
+        $tmp = \dirname($target).'/.'.basename($target).'.'.bin2hex(random_bytes(4)).'.tmp';
+        if (@file_put_contents($tmp, $data) !== \strlen($data) || !@rename($tmp, $target)) {
+            @unlink($tmp);
+            throw new ExtractionException('Could not write '.$target);
+        }
+        $this->lastMethod = $method;
+    }
+
+    /**
      * The order in which methods are tried.
      *
      * By default the bundled binary comes first: it is the fastest, and the only method extracting entirely in
@@ -199,7 +248,7 @@ final class Extractor
     }
 
     /**
-     * Which method the last successful extract() call used.
+     * Which method the last successful extract() or decompress() call used.
      *
      * @return self::METHOD_*|null
      */
