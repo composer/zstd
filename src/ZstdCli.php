@@ -167,7 +167,8 @@ final class ZstdCli
         } elseif (Filesystem::isWindows()) {
             $process = @proc_open(implode(' ', array_map([Filesystem::class, 'escapeWindowsArg'], $args)), $descriptors, $pipes, null, null, ['bypass_shell' => true]);
         } else {
-            $process = @proc_open(implode(' ', array_map('escapeshellarg', $args)), $descriptors, $pipes);
+            // exec, so proc_terminate() stops zstd and not just the shell
+            $process = @proc_open('exec '.implode(' ', array_map('escapeshellarg', $args)), $descriptors, $pipes);
         }
         if (!\is_resource($process)) {
             return [-1, '', 'could not start '.$args[0]];
@@ -178,8 +179,9 @@ final class ZstdCli
         if (\strlen($stdout) > $maxOutput) {
             proc_terminate($process);
         }
-        $stderr = (string) stream_get_contents($pipes[2]);
+        // closed first, so zstd cannot stay blocked writing to it while stderr is read
         fclose($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[2]);
 
         return [proc_close($process), $stdout, $stderr];
