@@ -1,7 +1,7 @@
 # Toolchain for the Linux binaries. The builder workflow publishes it as ghcr.io/composer/zstd-builder, and
 # build-linux.sh pins that image by digest: apk installs whatever is current, so only the built image is stable.
 # The Rust version must match rust-toolchain.toml.
-FROM rust:1.99.1-alpine3.24@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383
+FROM rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33
 
 LABEL org.opencontainers.image.source=https://github.com/composer/zstd
 LABEL org.opencontainers.image.description="Toolchain that builds the zstd-extract Linux binaries of composer/zstd"
