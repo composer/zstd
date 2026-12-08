@@ -1,6 +1,6 @@
 [toolchain]
 # also the version of the builder image (Dockerfile)
-channel = "1.99.1"
+channel = "1.100.0"
 profile = "minimal"
 # std is rebuilt from it
 components = ["rust-src"]

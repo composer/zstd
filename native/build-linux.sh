@@ -4,7 +4,7 @@
 set -eu
 
 # built from Dockerfile by the builder workflow, which prints the digest to put here
-IMAGE=ghcr.io/composer/zstd-builder@sha256:776bf6f1dad19bd5c98c0f579dfd9d3e142ee0841172c72882dd6dd34c3baecd
+IMAGE=ghcr.io/composer/zstd-builder@sha256:741a1b7d56d1653f583ebaf568d10e80b3d7f9418b88febc240cd5f89b0ba95a
 
 cd "$(dirname "$0")"
 mkdir -p build
