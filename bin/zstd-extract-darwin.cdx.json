@@ -17,7 +17,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "c5a53611900da0b8bffd17853592a0b1eeaa5a8653ca1eef1be302a4e11dc3df"
+          "content": "c60cf2f45b20172455587526c3b98209bdc84350eedc739ba909ca551396a09e"
         }
       ],
       "licenses": [
@@ -62,27 +62,27 @@
       "type": "library",
       "bom-ref": "rust-std",
       "name": "Rust standard library",
-      "version": "1.99.1",
+      "version": "1.100.0",
       "licenses": [
         {
           "expression": "(MIT OR Apache-2.0) AND Unicode-3.0"
         }
       ],
-      "purl": "pkg:github/rust-lang/rust@1.99.1",
-      "cpe": "cpe:2.3:a:rust-lang:rust:1.99.1:*:*:*:*:*:*:*"
+      "purl": "pkg:github/rust-lang/rust@1.100.0",
+      "cpe": "cpe:2.3:a:rust-lang:rust:1.100.0:*:*:*:*:*:*:*"
     },
     {
       "type": "library",
       "bom-ref": "compiler-builtins",
       "name": "compiler-builtins",
-      "version": "1.99.1",
+      "version": "1.100.0",
       "description": "Part of the Rust toolchain, with code ported from LLVM compiler-rt",
       "licenses": [
         {
           "expression": "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)"
         }
       ],
-      "purl": "pkg:github/rust-lang/rust@1.99.1#library/compiler-builtins"
+      "purl": "pkg:github/rust-lang/rust@1.100.0#library/compiler-builtins"
     },
     {
       "type": "library",
@@ -129,7 +129,7 @@
         {
           "type": "application",
           "name": "rustc",
-          "version": "1.99.1"
+          "version": "1.100.0"
         },
         {
           "type": "application",
