@@ -12,7 +12,7 @@
 namespace Composer\Zstd;
 
 /**
- * Decompresses with a zstd command line tool found in PATH.
+ * Runs a zstd command line tool found in PATH.
  *
  * @internal
  */
@@ -63,6 +63,22 @@ final class ZstdCli
         }
 
         return $this->handleResult($code, $stdout, $stderr);
+    }
+
+    /**
+     * Compresses at the highest level, for archives meant to be downloaded many times.
+     *
+     * @param string $target a path which must not exist
+     * @throws ExtractionException when zstd failed
+     */
+    public function compress(string $file, string $target): void
+    {
+        if (!$this->isAvailable()) {
+            throw new \LogicException('zstd is not available');
+        }
+        // zstd refuses to overwrite $target without -f
+        [$code, $stdout, $stderr] = self::run([(string) $this->path, '-q', '--ultra', '-22', '-o', $target, '--', $file]);
+        $this->handleResult($code, $stdout, $stderr);
     }
 
     /**

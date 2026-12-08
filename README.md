@@ -94,6 +94,24 @@ succeeded.
 
 `Composer\Zstd\ZstdDecoder::decompress(string $data): string` can also be used on its own.
 
+### Creating archives
+
+```php
+// compressed with zstd --ultra -22, which needs a zstd executable
+$extractor->create('/path/to/directory', '/path/to/package.tar.zst');
+
+// or just the uncompressed tar
+$extractor->createTar('/path/to/directory', '/path/to/package.tar');
+```
+
+The tar holds files, directories and relative symlinks, sorted and without timestamps or owners, so the same tree
+always gives the same tar. Anything extraction would reject on some platform fails the whole archive instead of
+being skipped: names Windows does not allow, invalid UTF-8, links leading out of the directory, special files...
+The output must not exist yet, nor be inside the directory.
+
+The bundled binary writes the tar (`zstd-extract --create`) when it is available, PHP otherwise. Both produce
+the same bytes. Compression itself is left to the `zstd` executable, as found for the `zstd-cli` method.
+
 Methods
 -------
 

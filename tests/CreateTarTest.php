@@ -11,10 +11,14 @@
 
 namespace Composer\Zstd\Tests;
 
+use Composer\Zstd\ExtractionException;
+use Composer\Zstd\Extractor;
 use Composer\Zstd\Filesystem;
+use Composer\Zstd\ZstdCli;
 
 /**
- * zstd-extract --create, checked by extracting its output with every method.
+ * Tar creation, by zstd-extract --create and by TarWriter, checked against each other and by extracting the output
+ * with every method.
  */
 class CreateTarTest extends TestCase
 {
@@ -24,7 +28,7 @@ class CreateTarTest extends TestCase
         if ($binary === null) {
             self::markTestSkipped('No native binary available for this platform');
         }
-        mkdir($this->tmp.'/probe');
+        @mkdir($this->tmp.'/probe');
         if ($this->create($this->tmp.'/probe', '-')[0] === 2) {
             self::markTestSkipped('The native binary predates --create');
         }
@@ -63,6 +67,103 @@ class CreateTarTest extends TestCase
             symlink('sub/b', $dir.'/link');
             symlink('../'.$long, $dir.'/sub/'.str_repeat('l', 120));
         }
+    }
+
+    /**
+     * Names and link targets around the ustar and pax length boundaries.
+     */
+    private function boundaryTree(string $dir): void
+    {
+        mkdir($dir);
+        foreach ([99, 100, 101] as $len) {
+            file_put_contents($dir.'/'.str_repeat('f', $len), (string) $len);
+            mkdir($dir.'/'.str_repeat('d', $len - 1));
+            if (!Filesystem::isWindows()) {
+                symlink(str_repeat('./', 40).str_repeat('f', $len - 80), $dir.'/link'.$len);
+            }
+        }
+        if (Filesystem::isWindows()) {
+            return;
+        }
+        // pax records whose length crosses 1000 between the first guess and the final one
+        $deep = $dir.'/'.implode('/', array_fill(0, 4, str_repeat('x', 200)));
+        mkdir($deep, 0777, true);
+        for ($len = 186; $len <= 192; $len++) {
+            file_put_contents($deep.'/'.str_repeat('g', $len), str_repeat('z', $len * 7));
+        }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function provideWriters(): array
+    {
+        return ['bundled' => [Extractor::METHOD_BUNDLED], 'php' => [Extractor::METHOD_PHP]];
+    }
+
+    private function writer(string $writer): Extractor
+    {
+        if ($writer !== Extractor::METHOD_BUNDLED) {
+            return new Extractor($this->tmp.'/cache', [Extractor::METHOD_PHP], null, self::zstdCli());
+        }
+        $this->requireCreate();
+
+        return new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], self::bundledBinary(), self::zstdCli());
+    }
+
+    private function writeTar(string $writer, string $src, string $out): void
+    {
+        $extractor = $this->writer($writer);
+        $extractor->createTar($src, $out);
+        self::assertSame($writer, $extractor->getLastMethod());
+    }
+
+    public function testPhpWriterMatchesTheBinary(): void
+    {
+        $this->requireCreate();
+        $this->sampleTree($this->tmp.'/src');
+        $this->boundaryTree($this->tmp.'/src/boundary');
+        $this->writeTar(Extractor::METHOD_BUNDLED, $this->tmp.'/src', $this->tmp.'/bundled.tar');
+        $this->writeTar(Extractor::METHOD_PHP, $this->tmp.'/src', $this->tmp.'/php.tar');
+        self::assertSame(sha1_file($this->tmp.'/bundled.tar'), sha1_file($this->tmp.'/php.tar'));
+
+        mkdir($this->tmp.'/empty');
+        $this->writeTar(Extractor::METHOD_PHP, $this->tmp.'/empty', $this->tmp.'/empty.tar');
+        self::assertSame(str_repeat("\0", 1024), file_get_contents($this->tmp.'/empty.tar'));
+    }
+
+    /**
+     * @dataProvider provideWriters
+     */
+    public function testCreateRoundTrip(string $writer): void
+    {
+        if (!(new ZstdCli(self::zstdCli()))->isAvailable()) {
+            self::markTestSkipped('zstd is not available');
+        }
+        $this->sampleTree($this->tmp.'/src');
+        $this->boundaryTree($this->tmp.'/src/boundary');
+        $extractor = $this->writer($writer);
+        $extractor->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
+        self::assertSame($writer, $extractor->getLastMethod());
+        self::assertSame(['out.tar.zst'], array_values(array_diff((array) scandir($this->tmp), ['.', '..', 'src', 'cache', 'probe'])));
+
+        foreach (self::availableMethods() as $method) {
+            $this->extractor($method)->extract($this->tmp.'/out.tar.zst', $this->tmp.'/dest-'.$method);
+            self::assertSame(self::tree($this->tmp.'/src'), self::tree($this->tmp.'/dest-'.$method), $method);
+        }
+    }
+
+    public function testCreateRequiresZstd(): void
+    {
+        mkdir($this->tmp.'/src');
+        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_PHP], null, $this->tmp.'/missing-zstd');
+        try {
+            $extractor->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
+            self::fail('Expected an exception');
+        } catch (ExtractionException $e) {
+            self::assertStringContainsString('requires a zstd executable', $e->getMessage());
+        }
+        self::assertFalse(file_exists($this->tmp.'/out.tar.zst'));
     }
 
     /**
@@ -182,5 +283,66 @@ class CreateTarTest extends TestCase
         [$code, , $stderr] = $this->create($this->tmp.'/exists', '-');
         self::assertSame(2, $code);
         self::assertStringContainsString('is not a directory', $stderr);
+    }
+
+    /**
+     * @return iterable<string, array{string, callable(string): void, string}>
+     */
+    public static function provideWritersAndUnsafeTrees(): iterable
+    {
+        foreach (self::provideWriters() as $name => [$writer]) {
+            foreach (self::provideUnsafeTrees() as $case => [$setup, $message]) {
+                yield $name.': '.$case => [$writer, $setup, $message];
+            }
+        }
+    }
+
+    /**
+     * @dataProvider provideWritersAndUnsafeTrees
+     * @param callable(string): void $setup
+     */
+    public function testWritersRejectTheSameTrees(string $writer, callable $setup, string $message): void
+    {
+        if (Filesystem::isWindows()) {
+            self::markTestSkipped('POSIX only');
+        }
+        $extractor = $this->writer($writer);
+        mkdir($this->tmp.'/src');
+        file_put_contents($this->tmp.'/src/ok', 'fine');
+        $setup($this->tmp.'/src');
+        try {
+            $extractor->createTar($this->tmp.'/src', $this->tmp.'/out.tar');
+            self::fail('Expected an exception');
+        } catch (ExtractionException $e) {
+            self::assertStringContainsStringIgnoringCase($message, $e->getMessage());
+        } finally {
+            @unlink($this->tmp.'/src/fifo');
+        }
+        self::assertFalse(file_exists($this->tmp.'/out.tar'));
+    }
+
+    /**
+     * @dataProvider provideWriters
+     */
+    public function testWriterUsageErrors(string $writer): void
+    {
+        $extractor = $this->writer($writer);
+        mkdir($this->tmp.'/src');
+        file_put_contents($this->tmp.'/exists', 'keep');
+        $cases = [
+            [$this->tmp.'/src', $this->tmp.'/exists', 'already exists'],
+            [$this->tmp.'/src', $this->tmp.'/src/out.tar', 'must not be inside the source directory'],
+            [$this->tmp.'/exists', $this->tmp.'/out.tar', 'is not a directory'],
+        ];
+        foreach ($cases as [$src, $out, $message]) {
+            try {
+                $extractor->createTar($src, $out);
+                self::fail('Expected an exception');
+            } catch (ExtractionException $e) {
+                self::assertStringContainsString($message, $e->getMessage());
+            }
+        }
+        self::assertSame('keep', file_get_contents($this->tmp.'/exists'));
+        self::assertSame(['exists', 'src'], array_values(array_diff((array) scandir($this->tmp), ['.', '..', 'cache', 'probe'])));
     }
 }

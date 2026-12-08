@@ -203,7 +203,7 @@ final class TarExtractor
     /**
      * Archive-controlled text for error messages: bounded and without control characters.
      */
-    private static function printable(string $s): string
+    public static function printable(string $s): string
     {
         $cut = \strlen($s) > self::MAX_MSG_NAME ? substr($s, 0, self::MAX_MSG_NAME).'...' : $s;
 
@@ -254,7 +254,7 @@ final class TarExtractor
     /**
      * Normalizes an entry name into "a/b/c" form, see the C implementation.
      */
-    private function normalizeEntry(string $name, ?string &$why): ?string
+    public function normalizeEntry(string $name, ?string &$why): ?string
     {
         if ($name === '') {
             $why = 'empty path';
@@ -320,7 +320,7 @@ final class TarExtractor
             || preg_match('{^(?:COM|LPT)(?:[0-9]|\xc2[\xb9\xb2\xb3])$}D', $base) === 1; // superscript 1-3 count too
     }
 
-    private static function isValidLinkTarget(string $t): bool
+    public static function isValidLinkTarget(string $t): bool
     {
         return $t !== '' && $t[0] !== '/' && \strlen($t) < self::MAX_REL && preg_match('{[\x00-\x1f\x7f\\\\]}', $t) !== 1;
     }
@@ -445,6 +445,25 @@ final class TarExtractor
         foreach ($this->createdLinks as $full) {
             @unlink($full);
         }
+    }
+
+    /**
+     * Checks the links of an existing tree the way extraction would check them once created, for TarWriter.
+     *
+     * @param list<array{string, string}> $links [path relative to $root, target]
+     * @return array{string, string}|null the first link resolving outside of $root
+     */
+    public function findEscapingLink(string $root, array $links): ?array
+    {
+        $this->dest = rtrim($root, '/\\');
+        $this->linkSteps = 0;
+        foreach ($links as $link) {
+            if (!$this->linkStaysInside($link[0], $link[1])) {
+                return $link;
+            }
+        }
+
+        return null;
     }
 
     /**

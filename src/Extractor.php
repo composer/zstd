@@ -200,6 +200,83 @@ final class Extractor
     }
 
     /**
+     * Writes the directory $source as a .tar.zst archive, compressed at zstd's highest level.
+     *
+     * The tar holds files, directories and relative symlinks, sorted and without timestamps or owners, so the same
+     * tree always gives the same tar. Anything extraction would reject on some platform (names Windows does not
+     * allow, links leading out of $source...) fails the whole archive. Compressing needs a zstd executable.
+     *
+     * @param string $archive must not exist, nor be inside $source
+     * @throws ExtractionException
+     */
+    public function create(string $source, string $archive): void
+    {
+        $this->lastMethod = null;
+        if (!$this->cli->isAvailable()) {
+            throw new ExtractionException('Creating archives requires a zstd executable: '.$this->cli->getUnavailableReason());
+        }
+        self::checkCreate($source, $archive);
+        $tar = \dirname($archive).'/.'.basename($archive).'.'.bin2hex(random_bytes(4)).'.tar';
+        try {
+            $method = $this->writeTar($source, $tar);
+            $this->cli->compress($tar, $archive);
+        } finally {
+            if (file_exists($tar)) {
+                @unlink($tar);
+            }
+        }
+        $this->lastMethod = $method;
+    }
+
+    /**
+     * Writes the directory $source as an uncompressed tar, see create().
+     *
+     * Uses the bundled binary when it is available and in the method order, PHP otherwise.
+     *
+     * @param string $tar must not exist, nor be inside $source
+     * @throws ExtractionException
+     */
+    public function createTar(string $source, string $tar): void
+    {
+        $this->lastMethod = null;
+        self::checkCreate($source, $tar);
+        $this->lastMethod = $this->writeTar($source, $tar);
+    }
+
+    private static function checkCreate(string $source, string $target): void
+    {
+        if (!is_dir($source)) {
+            throw new ExtractionException($source.' is not a directory');
+        }
+        clearstatcache(true, $target);
+        if (file_exists($target) || is_link($target)) {
+            throw new ExtractionException($target.' already exists');
+        }
+        $src = realpath($source);
+        $parent = realpath(\dirname($target));
+        if ($src !== false && $parent !== false && strpos($parent.\DIRECTORY_SEPARATOR, rtrim($src, '/\\').\DIRECTORY_SEPARATOR) === 0) {
+            throw new ExtractionException($target.' must not be inside the source directory');
+        }
+    }
+
+    /**
+     * @return self::METHOD_BUNDLED|self::METHOD_PHP
+     */
+    private function writeTar(string $source, string $tar): string
+    {
+        if (\in_array(self::METHOD_BUNDLED, $this->getMethodOrder(), true) && $this->isAvailable(self::METHOD_BUNDLED)) {
+            if ($this->bundled->createTar($source, $tar)) {
+                return self::METHOD_BUNDLED;
+            }
+            $this->unavailable[self::METHOD_BUNDLED] = (string) $this->bundled->getUnavailableReason();
+            @unlink($tar);
+        }
+        TarWriter::create($source, $tar);
+
+        return self::METHOD_PHP;
+    }
+
+    /**
      * The order in which methods are tried.
      *
      * By default the bundled binary comes first: it is the fastest, and the only method extracting entirely in
@@ -258,7 +335,7 @@ final class Extractor
     }
 
     /**
-     * Which method the last successful extract() or decompress() call used.
+     * Which method the last successful extract() or decompress() call used, or wrote the tar for create().
      *
      * @return self::METHOD_*|null
      */

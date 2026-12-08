@@ -155,6 +155,26 @@ final class NativeExtractor
     }
 
     /**
+     * Writes $source as a tar to $tar, see TarWriter.
+     *
+     * @param string $tar a path which must not exist; it is removed on failure
+     * @return bool false if the binary could not be used and the caller should fall back to TarWriter
+     * @throws ExtractionException when the binary ran and rejected the tree or failed to write it
+     */
+    public function createTar(string $source, string $tar): bool
+    {
+        if (!$this->isAvailable()) {
+            return false;
+        }
+        $result = $this->run([(string) $this->command, '--create', $source, $tar], 2);
+        if ($result === null) {
+            return $this->unavailable('could not start '.$this->command);
+        }
+
+        return $this->handleResult($result[0], $result[1]);
+    }
+
+    /**
      * The command to extract an archive, for running it with another process runner (e.g. asynchronously).
      *
      * It refers to the binary by path, as the open handle trick of extract() needs control over the child's file
