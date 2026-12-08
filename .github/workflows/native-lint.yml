@@ -31,6 +31,9 @@ jobs:
             target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+    env:
+      # Cargo.toml uses panic-immediate-abort on the pinned stable toolchain, like the build scripts
+      RUSTC_BOOTSTRAP: 1
     defaults:
       run:
         working-directory: native
