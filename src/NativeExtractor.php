@@ -164,11 +164,12 @@ final class NativeExtractor
      */
     public function getCommand(string $archive, string $destination, int $maxSize): array
     {
-        if ($this->path === null || !$this->isAvailable()) {
+        $path = $this->path;
+        if ($path === null || !$this->isAvailable()) {
             throw new \LogicException('The bundled binary is not available');
         }
 
-        return [$this->path, '--max-size='.$maxSize, $archive, $destination];
+        return [$path, '--max-size='.$maxSize, $archive, $destination];
     }
 
     /**
