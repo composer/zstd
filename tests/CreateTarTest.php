@@ -128,6 +128,9 @@ class CreateTarTest extends TestCase
                 file_put_contents($dir.'/a\\b', '');
             }, 'unsafe entry "a\\b": forbidden character'],
             'invalid UTF-8' => [static function (string $dir): void {
+                if (\PHP_OS_FAMILY === 'Darwin') {
+                    self::markTestSkipped('APFS refuses file names that are not UTF-8');
+                }
                 file_put_contents($dir."/\xff", '');
             }, 'invalid UTF-8'],
             'fifo' => [static function (string $dir): void {
