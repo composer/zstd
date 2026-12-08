@@ -97,20 +97,25 @@ succeeded.
 ### Creating archives
 
 ```php
-// compressed with zstd --ultra -22, which needs a zstd executable
-$extractor->create('/path/to/directory', '/path/to/package.tar.zst');
+use Composer\Zstd\Archiver;
 
-// or just the uncompressed tar
-$extractor->createTar('/path/to/directory', '/path/to/package.tar');
+$archiver = new Archiver();
+
+// compressed with zstd --ultra -22, which needs a zstd executable (see $archiver->canCompress())
+$archiver->create('/path/to/directory', '/path/to/package.tar.zst');
+
+// or just the uncompressed tar, which does not
+$archiver->createTar('/path/to/directory', '/path/to/package.tar');
 ```
 
 The tar holds files, directories and relative symlinks, sorted and without timestamps or owners, so the same tree
 always gives the same tar. Anything extraction would reject on some platform fails the whole archive instead of
 being skipped: names Windows does not allow, invalid UTF-8, links leading out of the directory, special files...
-The output must not exist yet, nor be inside the directory.
+The output must not exist yet, nor be inside the directory. Failures throw an `ExtractionException`.
 
 The bundled binary writes the tar (`zstd-extract --create`) when it is available, PHP otherwise. Both produce
-the same bytes. Compression itself is left to the `zstd` executable, as found for the `zstd-cli` method.
+the same bytes. The constructor takes the same `$cacheDir`, `$bundledPath`, `$zstdCliPath` and `$binaryDownloader`
+as `Extractor`, and `$methods` to choose between `Archiver::METHOD_BUNDLED` and `Archiver::METHOD_PHP`.
 
 Methods
 -------

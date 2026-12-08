@@ -11,6 +11,7 @@
 
 namespace Composer\Zstd\Tests;
 
+use Composer\Zstd\Archiver;
 use Composer\Zstd\ExtractionException;
 use Composer\Zstd\Extractor;
 use Composer\Zstd\Filesystem;
@@ -82,7 +83,8 @@ class CreateTarTest extends TestCase
                 symlink(str_repeat('./', 40).str_repeat('f', $len - 80), $dir.'/link'.$len);
             }
         }
-        if (Filesystem::isWindows()) {
+        // macOS limits paths to 1024 bytes
+        if (\PHP_OS_FAMILY !== 'Linux') {
             return;
         }
         // pax records whose length crosses 1000 between the first guess and the final one
@@ -98,24 +100,24 @@ class CreateTarTest extends TestCase
      */
     public static function provideWriters(): array
     {
-        return ['bundled' => [Extractor::METHOD_BUNDLED], 'php' => [Extractor::METHOD_PHP]];
+        return ['bundled' => [Archiver::METHOD_BUNDLED], 'php' => [Archiver::METHOD_PHP]];
     }
 
-    private function writer(string $writer): Extractor
+    private function writer(string $writer): Archiver
     {
-        if ($writer !== Extractor::METHOD_BUNDLED) {
-            return new Extractor($this->tmp.'/cache', [Extractor::METHOD_PHP], null, self::zstdCli());
+        if ($writer !== Archiver::METHOD_BUNDLED) {
+            return new Archiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, self::zstdCli());
         }
         $this->requireCreate();
 
-        return new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], self::bundledBinary(), self::zstdCli());
+        return new Archiver($this->tmp.'/cache', [Archiver::METHOD_BUNDLED], self::bundledBinary(), self::zstdCli());
     }
 
     private function writeTar(string $writer, string $src, string $out): void
     {
-        $extractor = $this->writer($writer);
-        $extractor->createTar($src, $out);
-        self::assertSame($writer, $extractor->getLastMethod());
+        $archiver = $this->writer($writer);
+        $archiver->createTar($src, $out);
+        self::assertSame($writer, $archiver->getLastMethod());
     }
 
     public function testPhpWriterMatchesTheBinary(): void
@@ -123,12 +125,12 @@ class CreateTarTest extends TestCase
         $this->requireCreate();
         $this->sampleTree($this->tmp.'/src');
         $this->boundaryTree($this->tmp.'/src/boundary');
-        $this->writeTar(Extractor::METHOD_BUNDLED, $this->tmp.'/src', $this->tmp.'/bundled.tar');
-        $this->writeTar(Extractor::METHOD_PHP, $this->tmp.'/src', $this->tmp.'/php.tar');
+        $this->writeTar(Archiver::METHOD_BUNDLED, $this->tmp.'/src', $this->tmp.'/bundled.tar');
+        $this->writeTar(Archiver::METHOD_PHP, $this->tmp.'/src', $this->tmp.'/php.tar');
         self::assertSame(sha1_file($this->tmp.'/bundled.tar'), sha1_file($this->tmp.'/php.tar'));
 
         mkdir($this->tmp.'/empty');
-        $this->writeTar(Extractor::METHOD_PHP, $this->tmp.'/empty', $this->tmp.'/empty.tar');
+        $this->writeTar(Archiver::METHOD_PHP, $this->tmp.'/empty', $this->tmp.'/empty.tar');
         self::assertSame(str_repeat("\0", 1024), file_get_contents($this->tmp.'/empty.tar'));
     }
 
@@ -142,9 +144,9 @@ class CreateTarTest extends TestCase
         }
         $this->sampleTree($this->tmp.'/src');
         $this->boundaryTree($this->tmp.'/src/boundary');
-        $extractor = $this->writer($writer);
-        $extractor->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
-        self::assertSame($writer, $extractor->getLastMethod());
+        $archiver = $this->writer($writer);
+        $archiver->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
+        self::assertSame($writer, $archiver->getLastMethod());
         self::assertSame(['out.tar.zst'], array_values(array_diff((array) scandir($this->tmp), ['.', '..', 'src', 'cache', 'probe'])));
 
         foreach (self::availableMethods() as $method) {
@@ -156,9 +158,10 @@ class CreateTarTest extends TestCase
     public function testCreateRequiresZstd(): void
     {
         mkdir($this->tmp.'/src');
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_PHP], null, $this->tmp.'/missing-zstd');
+        $archiver = new Archiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, $this->tmp.'/missing-zstd');
+        self::assertFalse($archiver->canCompress());
         try {
-            $extractor->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
+            $archiver->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
             self::fail('Expected an exception');
         } catch (ExtractionException $e) {
             self::assertStringContainsString('requires a zstd executable', $e->getMessage());
@@ -306,12 +309,12 @@ class CreateTarTest extends TestCase
         if (Filesystem::isWindows()) {
             self::markTestSkipped('POSIX only');
         }
-        $extractor = $this->writer($writer);
+        $archiver = $this->writer($writer);
         mkdir($this->tmp.'/src');
         file_put_contents($this->tmp.'/src/ok', 'fine');
         $setup($this->tmp.'/src');
         try {
-            $extractor->createTar($this->tmp.'/src', $this->tmp.'/out.tar');
+            $archiver->createTar($this->tmp.'/src', $this->tmp.'/out.tar');
             self::fail('Expected an exception');
         } catch (ExtractionException $e) {
             self::assertStringContainsStringIgnoringCase($message, $e->getMessage());
@@ -326,7 +329,7 @@ class CreateTarTest extends TestCase
      */
     public function testWriterUsageErrors(string $writer): void
     {
-        $extractor = $this->writer($writer);
+        $archiver = $this->writer($writer);
         mkdir($this->tmp.'/src');
         file_put_contents($this->tmp.'/exists', 'keep');
         $cases = [
@@ -336,7 +339,7 @@ class CreateTarTest extends TestCase
         ];
         foreach ($cases as [$src, $out, $message]) {
             try {
-                $extractor->createTar($src, $out);
+                $archiver->createTar($src, $out);
                 self::fail('Expected an exception');
             } catch (ExtractionException $e) {
                 self::assertStringContainsString($message, $e->getMessage());
