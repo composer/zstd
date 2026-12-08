@@ -2,9 +2,13 @@
 //!
 //! Usage: zstd-extract [--max-size=<bytes>] <archive.tar.zst> <destination>
 //!        zstd-extract [--max-size=<bytes>] --decompress <file.zst> <output>
+//!        zstd-extract --create <directory> <output.tar>
 //!        zstd-extract --version
 //!
 //! --decompress writes a plain zstd file to <output>, which must not exist. It is left partial on failure.
+//!
+//! --create writes <directory> as an uncompressed tar to <output.tar>, which must not exist, or to stdout with "-".
+//! It refuses anything extraction would reject on some platform, and removes <output.tar> on failure.
 //!
 //! Exit codes: 0 success, 1 invalid or unsafe archive, 2 usage error, 3 I/O error.
 //!
@@ -27,6 +31,8 @@ mod relro;
 mod sys;
 #[allow(unsafe_code)]
 mod zstd;
+
+mod create;
 
 const EXTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const WINDOW_LOG_MAX: i32 = 27;
@@ -552,7 +558,7 @@ fn is_reserved_windows_name(c: &[u8]) -> bool {
 
 /// Normalizes an entry name into "a/b/c" form: drops "." and empty components and rejects anything that
 /// could escape the destination or misbehave on the target filesystem.
-fn normalize_entry(name: &[u8]) -> Result<Vec<u8>, &'static str> {
+fn normalize_entry(name: &[u8], windows: bool) -> Result<Vec<u8>, &'static str> {
     if name.is_empty() {
         return Err("empty path");
     }
@@ -570,7 +576,7 @@ fn normalize_entry(name: &[u8]) -> Result<Vec<u8>, &'static str> {
         if comp.iter().any(|&c| c < 0x20 || c == 0x7f || c == b'\\') {
             return Err("forbidden character");
         }
-        if cfg!(windows) {
+        if windows {
             if comp.iter().any(|c| b"<>:\"|?*".contains(c)) {
                 return Err("character not allowed on Windows");
             }
@@ -751,7 +757,7 @@ fn extract(ctx: &mut Ctx, f: File, max_size: u64) {
         pax_path = None;
         pax_link = None;
 
-        let rel = normalize_entry(&name).unwrap_or_else(|why| {
+        let rel = normalize_entry(&name, cfg!(windows)).unwrap_or_else(|why| {
             fail(
                 EXIT_INVALID,
                 format!("unsafe entry \"{}\": {}", printable(&name), why),
@@ -866,6 +872,10 @@ fn main() {
         );
         return;
     }
+    if args.len() == 4 && args[1] == b"--create" {
+        create::create_tar(&args[2], &args[3]);
+        return;
+    }
     let mut max_size = u64::MAX;
     if args.len() > 3 && args[1].starts_with(b"--max-size=") {
         let p = &args[1][11..];
@@ -885,6 +895,7 @@ fn main() {
     if args.len() != 3 {
         eprintln!("Usage: zstd-extract [--max-size=<bytes>] <archive.tar.zst> <destination>");
         eprintln!("       zstd-extract [--max-size=<bytes>] --decompress <file.zst> <output>");
+        eprintln!("       zstd-extract --create <directory> <output.tar>");
         exit(EXIT_USAGE);
     }
     if raw {
