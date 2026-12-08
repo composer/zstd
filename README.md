@@ -113,6 +113,13 @@ always gives the same tar. Anything extraction would reject on some platform fai
 being skipped: names Windows does not allow, invalid UTF-8, links leading out of the directory, special files...
 The output must not exist yet, nor be inside the directory. Failures throw an `ExtractionException`.
 
+Names in a directory that only differ by case (`Readme` and `readme`) fail too, as they are one file on Windows
+and macOS. Pass `true` as third argument (`$caseSensitive`) to allow them. Only ASCII letters are compared.
+
+The tree is read without following symlinks, even ones swapped in while it is being archived: the bundled binary
+holds on to each directory it walks, PHP notices a file that is no longer the one it listed. The output is written
+in a private temporary directory next to its final path and moved into place at the end.
+
 The bundled binary writes the tar (`zstd-extract --create`) when it is available, PHP otherwise. Both produce
 the same bytes. The constructor takes the same `$cacheDir`, `$bundledPath`, `$zstdCliPath` and `$binaryDownloader`
 as `Extractor`, and `$methods` to choose between `Archiver::METHOD_BUNDLED` and `Archiver::METHOD_PHP`.

@@ -16,12 +16,15 @@ namespace Composer\Zstd;
  *
  * Must produce the same bytes and reject the same trees as native/src/create.rs (zstd-extract --create).
  *
+ * The tree may be changed by someone else meanwhile. A file swapped for a symlink is noticed, but PHP cannot hold
+ * on to directories like the binary does: one swapped for a symlink and back while it is read goes unnoticed.
+ *
  * @internal
  */
 final class TarWriter
 {
     /** tar numbers are 11 octal digits; base-256 is not supported by extraction either */
-    private const MAX_SIZE = (1 << 33) - 1;
+    private const MAX_SIZE = \PHP_INT_SIZE === 4 ? \PHP_INT_MAX : (1 << 33) - 1;
 
     /** @var TarExtractor applies extraction's Windows rules to every name */
     private $rules;
@@ -29,6 +32,8 @@ final class TarWriter
     private $out;
     /** @var list<array{string, string}> */
     private $links = [];
+    /** @var bool */
+    private $caseSensitive = false;
 
     private function __construct()
     {
@@ -36,19 +41,27 @@ final class TarWriter
     }
 
     /**
-     * @param string $tar a path which must not exist
+     * @param string $tar           a path which must not exist, where nobody else can create files: fopen() writes
+     *                              through a dangling symlink even in "x" mode
+     * @param bool   $caseSensitive allow names in a directory that only differ by case
      * @throws ExtractionException $tar is removed on failure
      */
-    public static function create(string $source, string $tar): void
+    public static function create(string $source, string $tar, bool $caseSensitive = false): void
     {
+        // the source itself may be a symlink to a directory
+        $stat = @stat($source);
+        if ($stat === false || ($stat['mode'] & 0170000) !== 0040000) {
+            throw new ExtractionException($source.' is not a directory');
+        }
         $out = @fopen($tar, 'xb');
         if ($out === false) {
             throw new ExtractionException('Cannot create '.$tar.': '.self::lastError());
         }
         $writer = new self();
         $writer->out = $out;
+        $writer->caseSensitive = $caseSensitive;
         try {
-            $writer->walk(rtrim($source, '/\\'), '');
+            $writer->walk($source, '', $stat);
             $writer->checkLinks($source);
             $writer->write(str_repeat("\0", 1024), 'the archive');
             if (!fclose($out)) {
@@ -63,7 +76,10 @@ final class TarWriter
         }
     }
 
-    private function walk(string $dir, string $rel): void
+    /**
+     * @param array<int|string, int> $dirStat what $dir was when its parent listed it
+     */
+    private function walk(string $dir, string $rel, array $dirStat): void
     {
         $names = @scandir($dir);
         if ($names === false) {
@@ -71,6 +87,9 @@ final class TarWriter
         }
         $names = array_values(array_diff($names, ['.', '..']));
         sort($names, \SORT_STRING);
+        if (!$this->caseSensitive) {
+            $this->checkCase($names, $rel);
+        }
         foreach ($names as $name) {
             $path = $dir.'/'.$name;
             $entry = $rel === '' ? $name : $rel.'/'.$name;
@@ -95,13 +114,66 @@ final class TarWriter
                 $this->header($entry, '2', 0777, 0, $target);
             } elseif ($type === 0040000) {
                 $this->header($entry.'/', '5', 0755, 0, '');
-                $this->walk($path, $entry);
+                $this->walk($path, $entry, $stat);
             } elseif ($type === 0100000) {
                 $this->writeFile($path, $entry, $stat);
             } else {
                 throw new ExtractionException(sprintf('Unsafe entry "%s": unsupported file type', TarExtractor::printable($entry)));
             }
         }
+        // a directory swapped for a symlink since it was listed would have been read through the link
+        $now = $rel === '' ? @stat($dir) : @lstat($dir);
+        if ($now === false || !self::isSame($dirStat, $now)) {
+            throw self::changed($rel);
+        }
+    }
+
+    /**
+     * Names that only differ by case are one file on Windows and macOS. Only ASCII is folded, like the binary.
+     *
+     * @param list<string> $names
+     */
+    private function checkCase(array $names, string $rel): void
+    {
+        // sorted rather than indexed by name: PHP's array hashing is not randomized
+        $folded = [];
+        foreach ($names as $name) {
+            $folded[] = strtr($name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')."\0".$name;
+        }
+        sort($folded, \SORT_STRING);
+        $previous = null;
+        foreach ($folded as $pair) {
+            [$key, $name] = explode("\0", $pair, 2);
+            if ($previous !== null && $previous[0] === $key) {
+                throw new ExtractionException(sprintf(
+                    'Unsafe entry "%s": differs only by case from "%s"',
+                    TarExtractor::printable($rel === '' ? $name : $rel.'/'.$name),
+                    TarExtractor::printable($previous[1])
+                ));
+            }
+            $previous = [$key, $name];
+        }
+    }
+
+    /**
+     * Whether two stat results are the same file of the same type.
+     *
+     * @param array<int|string, int> $a
+     * @param array<int|string, int> $b
+     */
+    private static function isSame(array $a, array $b): bool
+    {
+        if (($a['mode'] & 0170000) !== ($b['mode'] & 0170000)) {
+            return false;
+        }
+
+        // Windows does not give stat() and fstat() the same device and inode on every PHP version
+        return Filesystem::isWindows() || ($a['dev'] === $b['dev'] && $a['ino'] === $b['ino']);
+    }
+
+    private static function changed(string $rel): ExtractionException
+    {
+        return new ExtractionException(($rel === '' ? 'The source directory' : $rel).' changed while being archived');
     }
 
     /**
@@ -125,27 +197,32 @@ final class TarWriter
     }
 
     /**
-     * @param array<int|string, int> $stat
+     * @param array<int|string, int> $stat from lstat()
      */
     private function writeFile(string $path, string $rel, array $stat): void
     {
-        $size = $stat['size'];
-        if ($size > self::MAX_SIZE) {
-            throw new ExtractionException(sprintf('Unsafe entry "%s": file too large', TarExtractor::printable($rel)));
-        }
-        $exec = !Filesystem::isWindows() && ($stat['mode'] & 0111) !== 0;
         $in = @fopen($path, 'rb');
         if ($in === false) {
             throw new ExtractionException('Cannot open '.$rel.': '.self::lastError());
         }
         try {
+            // fopen() follows a symlink the file was swapped for since lstat()
+            $opened = fstat($in);
+            if ($opened === false || !self::isSame($stat, $opened)) {
+                throw self::changed($rel);
+            }
+            $size = $opened['size'];
+            if ($size > self::MAX_SIZE) {
+                throw new ExtractionException(sprintf('Unsafe entry "%s": file too large', TarExtractor::printable($rel)));
+            }
+            $exec = !Filesystem::isWindows() && ($opened['mode'] & 0111) !== 0;
             $this->header($rel, '0', $exec ? 0755 : 0644, $size, '');
             $copied = $size > 0 ? stream_copy_to_stream($in, $this->out, $size) : 0;
             if ($copied === false) {
                 throw new ExtractionException('Cannot write '.$rel.': '.self::lastError());
             }
             if ($copied !== $size) {
-                throw new ExtractionException($rel.' changed while being archived');
+                throw self::changed($rel);
             }
         } finally {
             fclose($in);

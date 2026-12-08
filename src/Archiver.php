@@ -61,24 +61,25 @@ final class Archiver
      * tree always gives the same tar. Anything extraction would reject on some platform (names Windows does not
      * allow, links leading out of $source...) fails the whole archive.
      *
-     * @param string $archive must not exist, nor be inside $source
+     * @param string $archive       must not exist, nor be inside $source
+     * @param bool   $caseSensitive allow names in a directory that only differ by case (ASCII), which fail by default
+     *                              as they are one file on Windows and macOS
      * @throws ExtractionException
      */
-    public function create(string $source, string $archive): void
+    public function create(string $source, string $archive, bool $caseSensitive = false): void
     {
         $this->lastMethod = null;
         if (!$this->cli->isAvailable()) {
             throw new ExtractionException('Creating archives requires a zstd executable: '.$this->cli->getUnavailableReason());
         }
         self::check($source, $archive);
-        $tar = \dirname($archive).'/.'.basename($archive).'.'.bin2hex(random_bytes(4)).'.tar';
+        $dir = self::makeWorkDir($archive);
         try {
-            $method = $this->writeTar($source, $tar);
-            $this->cli->compress($tar, $archive);
+            $method = $this->writeTar($source, $dir.'/tar', $caseSensitive);
+            $this->cli->compress($dir.'/tar', $dir.'/zst');
+            self::publish($dir.'/zst', $archive);
         } finally {
-            if (file_exists($tar)) {
-                @unlink($tar);
-            }
+            self::removeWorkDir($dir);
         }
         $this->lastMethod = $method;
     }
@@ -86,14 +87,22 @@ final class Archiver
     /**
      * Writes the directory $source as an uncompressed tar, see create(). Does not need zstd.
      *
-     * @param string $tar must not exist, nor be inside $source
+     * @param string $tar           must not exist, nor be inside $source
+     * @param bool   $caseSensitive see create()
      * @throws ExtractionException
      */
-    public function createTar(string $source, string $tar): void
+    public function createTar(string $source, string $tar, bool $caseSensitive = false): void
     {
         $this->lastMethod = null;
         self::check($source, $tar);
-        $this->lastMethod = $this->writeTar($source, $tar);
+        $dir = self::makeWorkDir($tar);
+        try {
+            $method = $this->writeTar($source, $dir.'/tar', $caseSensitive);
+            self::publish($dir.'/tar', $tar);
+        } finally {
+            self::removeWorkDir($dir);
+        }
+        $this->lastMethod = $method;
     }
 
     /**
@@ -131,18 +140,53 @@ final class Archiver
     }
 
     /**
+     * A directory next to $target that only this user can write to.
+     *
+     * The output is written there first: fopen() and zstd write through a symlink someone planted at their output
+     * path, which takes long enough to be raced when $target is in a shared directory.
+     */
+    private static function makeWorkDir(string $target): string
+    {
+        $dir = \dirname($target).'/.zstd-'.bin2hex(random_bytes(8));
+        if (!@mkdir($dir, 0700)) {
+            throw new ExtractionException('Cannot create a temporary directory next to '.$target);
+        }
+
+        return $dir;
+    }
+
+    private static function removeWorkDir(string $dir): void
+    {
+        @unlink($dir.'/tar');
+        @unlink($dir.'/zst');
+        @rmdir($dir);
+    }
+
+    private static function publish(string $file, string $target): void
+    {
+        clearstatcache(true, $target);
+        if (file_exists($target) || is_link($target)) {
+            throw new ExtractionException($target.' already exists');
+        }
+        // rename() replaces a link that appears now rather than writing through it
+        if (!@rename($file, $target)) {
+            throw new ExtractionException('Cannot create '.$target);
+        }
+    }
+
+    /**
      * @return self::METHOD_*
      */
-    private function writeTar(string $source, string $tar): string
+    private function writeTar(string $source, string $tar, bool $caseSensitive): string
     {
         foreach ($this->methods as $method) {
             if ($method === self::METHOD_PHP) {
-                TarWriter::create($source, $tar);
+                TarWriter::create($source, $tar, $caseSensitive);
 
                 return $method;
             }
             // false when the binary cannot run here, before it created anything
-            if ($this->bundled->createTar($source, $tar)) {
+            if ($this->bundled->createTar($source, $tar, $caseSensitive)) {
                 return $method;
             }
         }

@@ -455,7 +455,7 @@ final class TarExtractor
      */
     public function findEscapingLink(string $root, array $links): ?array
     {
-        $this->dest = rtrim($root, '/\\');
+        $this->dest = $root;
         $this->linkSteps = 0;
         foreach ($links as $link) {
             if (!$this->linkStaysInside($link[0], $link[1])) {

@@ -2,6 +2,9 @@
 //!
 //! Entries are sorted and carry no timestamps or owners, so the same tree always gives the same bytes. Anything
 //! extraction would reject on some platform fails the whole archive rather than being skipped.
+//!
+//! The tree may be changed by someone else meanwhile: nothing is read through a path that could have been
+//! swapped for a symlink since it was checked, see enter() and open_file().
 
 use super::*;
 use std::io::BufWriter;
@@ -23,6 +26,68 @@ fn unsafe_entry(rel: &[u8], why: &str) -> (i32, String) {
         EXIT_INVALID,
         format!("unsafe entry \"{}\": {}", printable(rel), why),
     )
+}
+
+fn changed(rel: &[u8]) -> (i32, String) {
+    let name = if rel.is_empty() {
+        "the source directory".to_string()
+    } else {
+        lossy(rel)
+    };
+    (EXIT_IO, format!("{name} changed while being archived"))
+}
+
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Opens the regular file m was read from, None if the path leads to something else by now.
+#[cfg(unix)]
+fn open_file(path: &Path, m: &fs::Metadata) -> io::Result<Option<(File, fs::Metadata)>> {
+    let f = File::open(path)?;
+    let fm = f.metadata()?;
+    Ok((fm.is_file() && same_file(m, &fm)).then_some((f, fm)))
+}
+
+#[cfg(windows)]
+fn open_file(path: &Path, _m: &fs::Metadata) -> io::Result<Option<(File, fs::Metadata)>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    /* FILE_FLAG_OPEN_REPARSE_POINT opens a link itself rather than what it points to */
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000)
+        .open(path)?;
+    let fm = f.metadata()?;
+    Ok((fm.is_file() && !is_link(&fm)).then_some((f, fm)))
+}
+
+/// Makes the directory m was read from the working directory and returns the path to walk it by, None if the
+/// path leads elsewhere by now. Everything below is then reached from the directory itself, whatever happens
+/// to the path leading to it.
+#[cfg(unix)]
+fn enter(path: &Path, m: &fs::Metadata) -> io::Result<Option<PathBuf>> {
+    std::env::set_current_dir(path)?;
+    Ok(same_file(m, &fs::metadata(".")?).then(|| PathBuf::from(".")))
+}
+
+/// back to the parent, false if the directory was moved and ".." is no longer it
+#[cfg(unix)]
+fn leave(parent: &fs::Metadata) -> io::Result<bool> {
+    std::env::set_current_dir("..")?;
+    Ok(same_file(parent, &fs::metadata(".")?))
+}
+
+/// std has no file identity on Windows: directories are walked by path
+#[cfg(windows)]
+fn enter(path: &Path, _m: &fs::Metadata) -> io::Result<Option<PathBuf>> {
+    Ok(Some(path.to_path_buf()))
+}
+
+#[cfg(windows)]
+fn leave(_parent: &fs::Metadata) -> io::Result<bool> {
+    Ok(true)
 }
 
 #[cfg(unix)]
@@ -156,45 +221,96 @@ fn link_stays_inside_lexically(rel: &[u8], target: &[u8]) -> bool {
     true
 }
 
-fn walk(w: &mut impl Write, dir: &Path, rel: &mut Vec<u8>, links: &mut Vec<Link>) -> Res<()> {
-    let rd = fs::read_dir(dir).map_err(|e| io_err("read directory", rel, &e))?;
-    let mut entries = Vec::new();
-    for e in rd {
-        let e = e.map_err(|e| io_err("read directory", rel, &e))?;
-        let Some(name) = name_bytes(&e.file_name()) else {
+/// Names that only differ by case are one file on Windows and macOS. Only ASCII is folded, like the PHP writer.
+fn check_case(rel: &[u8], entries: &[(Vec<u8>, PathBuf)]) -> Res<()> {
+    let mut folded: Vec<(Vec<u8>, &[u8])> = entries
+        .iter()
+        .map(|(n, _)| (n.to_ascii_lowercase(), &n[..]))
+        .collect();
+    folded.sort();
+    for pair in folded.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            let mut name = rel.to_vec();
+            if !name.is_empty() {
+                name.push(b'/');
+            }
+            name.extend_from_slice(pair[1].1);
             return Err(unsafe_entry(
-                &e.file_name().to_string_lossy().into_owned().into_bytes(),
-                "invalid UTF-16",
+                &name,
+                &format!("differs only by case from \"{}\"", printable(pair[0].1)),
             ));
-        };
-        entries.push((name, e.path()));
-    }
-    entries.sort();
-    for (name, path) in entries {
-        let len = rel.len();
-        if !rel.is_empty() {
-            rel.push(b'/');
         }
-        rel.extend_from_slice(&name);
+    }
+    Ok(())
+}
+
+struct Walk<'a, W: Write> {
+    w: &'a mut W,
+    rel: Vec<u8>,
+    links: Vec<Link>,
+    case_sensitive: bool,
+}
+
+impl<W: Write> Walk<'_, W> {
+    /// dir is the directory me was read from, see enter()
+    fn dir(&mut self, dir: &Path, me: &fs::Metadata) -> Res<()> {
+        let rd = fs::read_dir(dir).map_err(|e| io_err("read directory", &self.rel, &e))?;
+        let mut entries = Vec::new();
+        for e in rd {
+            let e = e.map_err(|e| io_err("read directory", &self.rel, &e))?;
+            let Some(name) = name_bytes(&e.file_name()) else {
+                return Err(unsafe_entry(
+                    &e.file_name().to_string_lossy().into_owned().into_bytes(),
+                    "invalid UTF-16",
+                ));
+            };
+            entries.push((name, e.path()));
+        }
+        entries.sort();
+        if !self.case_sensitive {
+            check_case(&self.rel, &entries)?;
+        }
+        for (name, path) in entries {
+            let len = self.rel.len();
+            if !self.rel.is_empty() {
+                self.rel.push(b'/');
+            }
+            self.rel.extend_from_slice(&name);
+            self.entry(&path, me)?;
+            self.rel.truncate(len);
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, path: &Path, parent: &fs::Metadata) -> Res<()> {
+        let rel = &self.rel[..];
         portable_entry(rel)?;
-        let m = fs::symlink_metadata(&path).map_err(|e| io_err("read", rel, &e))?;
-        let res = if is_link(&m) {
-            let t = fs::read_link(&path).map_err(|e| io_err("read symlink", rel, &e))?;
+        let m = fs::symlink_metadata(path).map_err(|e| io_err("read", rel, &e))?;
+        if is_link(&m) {
+            let t = fs::read_link(path).map_err(|e| io_err("read symlink", rel, &e))?;
             let t = name_bytes(t.as_os_str()).unwrap_or_default();
             check_link(rel, &t)?;
-            links.push(Link {
-                rel: rel.clone(),
-                target: t.clone(),
+            header(self.w, rel, b'2', 0o777, 0, &t).map_err(|e| io_err("write", rel, &e))?;
+            self.links.push(Link {
+                rel: rel.to_vec(),
+                target: t,
                 created: false,
             });
-            header(w, rel, b'2', 0o777, 0, &t)
         } else if m.is_dir() {
-            let mut name = rel.clone();
+            let mut name = rel.to_vec();
             name.push(b'/');
-            header(w, &name, b'5', 0o755, 0, b"").map_err(|e| io_err("write", rel, &e))?;
-            walk(w, &path, rel, links)?;
-            Ok(())
+            header(self.w, &name, b'5', 0o755, 0, b"").map_err(|e| io_err("write", rel, &e))?;
+            let sub = enter(path, &m)
+                .map_err(|e| io_err("read directory", rel, &e))?
+                .ok_or_else(|| changed(rel))?;
+            self.dir(&sub, &m)?;
+            if !leave(parent).map_err(|e| io_err("read directory", &self.rel, &e))? {
+                return Err(changed(&self.rel));
+            }
         } else if m.is_file() {
+            let (mut f, m) = open_file(path, &m)
+                .map_err(|e| io_err("open", rel, &e))?
+                .ok_or_else(|| changed(rel))?;
             let size = m.len();
             if size > MAX_SIZE {
                 return Err(unsafe_entry(rel, "file too large"));
@@ -206,34 +322,47 @@ fn walk(w: &mut impl Write, dir: &Path, rel: &mut Vec<u8>, links: &mut Vec<Link>
             };
             #[cfg(windows)]
             let exec = false;
-            let mut f = File::open(&path).map_err(|e| io_err("open", rel, &e))?;
-            header(w, rel, b'0', if exec { 0o755 } else { 0o644 }, size, b"")
-                .map_err(|e| io_err("write", rel, &e))?;
-            let n = io::copy(&mut (&mut f).take(size), w).map_err(|e| io_err("read", rel, &e))?;
+            header(
+                self.w,
+                rel,
+                b'0',
+                if exec { 0o755 } else { 0o644 },
+                size,
+                b"",
+            )
+            .map_err(|e| io_err("write", rel, &e))?;
+            let n =
+                io::copy(&mut (&mut f).take(size), self.w).map_err(|e| io_err("read", rel, &e))?;
             if n != size {
-                return Err((
-                    EXIT_IO,
-                    format!("{} changed while being archived", lossy(rel)),
-                ));
+                return Err(changed(rel));
             }
-            pad(w, n)
+            pad(self.w, n).map_err(|e| io_err("write", rel, &e))?;
         } else {
             return Err(unsafe_entry(rel, "unsupported file type"));
-        };
-        res.map_err(|e| io_err("write", rel, &e))?;
-        rel.truncate(len);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
-fn archive(w: &mut impl Write, src: &[u8]) -> Res<()> {
-    let mut links = Vec::new();
-    walk(w, &to_path(src.to_vec()), &mut Vec::new(), &mut links)?;
+fn archive(w: &mut impl Write, src: &Path, case_sensitive: bool) -> Res<()> {
+    let m = fs::metadata(src).map_err(|e| io_err("read directory", b"", &e))?;
+    let root = enter(src, &m)
+        .map_err(|e| io_err("read directory", b"", &e))?
+        .ok_or_else(|| changed(b""))?;
+    let mut walk = Walk {
+        w: &mut *w,
+        rel: Vec::new(),
+        links: Vec::new(),
+        case_sensitive,
+    };
+    walk.dir(&root, &m)?;
+    let links = walk.links;
     /* the same check extraction makes, on the source tree */
     #[cfg(unix)]
     {
         let mut ctx = Ctx {
-            dest: src.to_vec(),
+            /* enter() left us in the source directory */
+            dest: b".".to_vec(),
             last_parent: None,
             dirs: HashMap::new(),
             links,
@@ -271,20 +400,24 @@ fn archive(w: &mut impl Write, src: &[u8]) -> Res<()> {
         .map_err(|e| io_err("write", b"the archive", &e))
 }
 
-/// writes the directory src as a tar to out, a new file, or to stdout with "-"
-pub fn create_tar(src: &[u8], out: &[u8]) {
+/// Writes the directory src as a tar to out, a new file, or to stdout with "-". Names that only differ by case
+/// fail unless case_sensitive is set.
+pub fn create_tar(src: &[u8], out: &[u8], case_sensitive: bool) {
     let src_path = to_path(src.to_vec());
-    if ptype(&src_path) != PType::Dir {
+    /* the source itself may be a symlink to a directory */
+    if !fs::metadata(&src_path).is_ok_and(|m| m.is_dir()) {
         fail(EXIT_USAGE, format!("{} is not a directory", lossy(src)));
     }
     if out == b"-" {
         let mut w = BufWriter::with_capacity(1 << 16, io::stdout().lock());
-        if let Err((code, msg)) = archive(&mut w, src) {
+        if let Err((code, msg)) = archive(&mut w, &src_path, case_sensitive) {
             fail(code, msg);
         }
         return;
     }
+    /* absolute, as archive() changes the working directory */
     let out_path = to_path(out.to_vec());
+    let out_path = std::path::absolute(&out_path).unwrap_or(out_path);
     let parent = match out_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
@@ -304,7 +437,7 @@ pub fn create_tar(src: &[u8], out: &[u8]) {
         )
     });
     let mut w = BufWriter::with_capacity(1 << 16, f);
-    let mut res = archive(&mut w, src);
+    let mut res = archive(&mut w, &src_path, case_sensitive);
     if res.is_ok() {
         match w.into_inner() {
             #[cfg(unix)]

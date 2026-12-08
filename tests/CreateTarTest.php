@@ -38,13 +38,28 @@ class CreateTarTest extends TestCase
     }
 
     /**
+     * For what the binary only does since --case-sensitive exists.
+     */
+    private function requireCaseFlag(string $writer = Archiver::METHOD_BUNDLED): void
+    {
+        if ($writer !== Archiver::METHOD_BUNDLED) {
+            return;
+        }
+        $this->requireCreate();
+        if ($this->create($this->tmp.'/probe', '-', ['--case-sensitive'])[0] === 2) {
+            self::markTestSkipped('The native binary predates --case-sensitive');
+        }
+    }
+
+    /**
+     * @param list<string> $options
      * @return array{int, string, string} exit code, stdout, stderr
      */
-    private function create(string $src, string $out): array
+    private function create(string $src, string $out, array $options = []): array
     {
         $binary = self::bundledBinary();
         self::assertNotNull($binary);
-        $process = self::startProcess([$binary, '--create', $src, $out], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $process = self::startProcess(array_merge([$binary, '--create'], $options, [$src, $out]), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         $stdout = (string) stream_get_contents($pipes[1]);
         $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[1]);
@@ -347,5 +362,116 @@ class CreateTarTest extends TestCase
         }
         self::assertSame('keep', file_get_contents($this->tmp.'/exists'));
         self::assertSame(['exists', 'src'], array_values(array_diff((array) scandir($this->tmp), ['.', '..', 'cache', 'probe'])));
+    }
+
+    /**
+     * @dataProvider provideWriters
+     */
+    public function testNamesDifferingByCaseAreRejectedUnlessAllowed(string $writer): void
+    {
+        $this->requireCaseFlag($writer);
+        mkdir($this->tmp.'/src/sub', 0777, true);
+        file_put_contents($this->tmp.'/src/sub/Readme', 'upper');
+        if (@file_get_contents($this->tmp.'/src/sub/readme') !== false) {
+            self::markTestSkipped('The filesystem is not case sensitive');
+        }
+        file_put_contents($this->tmp.'/src/sub/readme', 'lower');
+        // not a clash: only ASCII is folded, and only within a directory
+        file_put_contents($this->tmp.'/src/README', '');
+        file_put_contents($this->tmp.'/src/É', '');
+        file_put_contents($this->tmp.'/src/é', '');
+
+        $archiver = $this->writer($writer);
+        try {
+            $archiver->createTar($this->tmp.'/src', $this->tmp.'/out.tar');
+            self::fail('Expected an exception');
+        } catch (ExtractionException $e) {
+            self::assertSame('Unsafe entry "sub/readme": differs only by case from "Readme"', $e->getMessage());
+        }
+        self::assertFalse(file_exists($this->tmp.'/out.tar'));
+
+        $archiver->createTar($this->tmp.'/src', $this->tmp.'/out.tar', true);
+        $this->extractor(Extractor::METHOD_PHP)->extract(
+            $this->writeArchive(TarBuilder::zstdFrame((string) file_get_contents($this->tmp.'/out.tar'))),
+            $this->tmp.'/dest'
+        );
+        self::assertSame(self::tree($this->tmp.'/src'), self::tree($this->tmp.'/dest'));
+    }
+
+    public function testWritersAgreeOnCaseSensitiveTrees(): void
+    {
+        $this->requireCaseFlag();
+        mkdir($this->tmp.'/src');
+        file_put_contents($this->tmp.'/src/A', '1');
+        if (@file_get_contents($this->tmp.'/src/a') !== false) {
+            self::markTestSkipped('The filesystem is not case sensitive');
+        }
+        mkdir($this->tmp.'/src/a');
+        file_put_contents($this->tmp.'/src/a/B', '2');
+        $this->writer(Archiver::METHOD_BUNDLED)->createTar($this->tmp.'/src', $this->tmp.'/bundled.tar', true);
+        $this->writer(Archiver::METHOD_PHP)->createTar($this->tmp.'/src', $this->tmp.'/php.tar', true);
+        self::assertSame(sha1_file($this->tmp.'/bundled.tar'), sha1_file($this->tmp.'/php.tar'));
+    }
+
+    /**
+     * The source is used as given: a symlink to a directory is followed, and nothing is trimmed off its name.
+     *
+     * @dataProvider provideWriters
+     */
+    public function testSourcePathIsTakenAsGiven(string $writer): void
+    {
+        if (Filesystem::isWindows()) {
+            self::markTestSkipped('POSIX only');
+        }
+        $this->requireCaseFlag($writer);
+        $archiver = $this->writer($writer);
+        mkdir($this->tmp.'/src/sub', 0777, true);
+        file_put_contents($this->tmp.'/src/sub/a', 'right');
+        symlink('a', $this->tmp.'/src/sub/link');
+        $archiver->createTar($this->tmp.'/src', $this->tmp.'/expected.tar');
+
+        rename($this->tmp.'/src', $this->tmp.'/src\\');
+        mkdir($this->tmp.'/src');
+        file_put_contents($this->tmp.'/src/wrong', '');
+        symlink('src\\', $this->tmp.'/link');
+        foreach (['/src\\', '/src\\/', '/link', '/link/'] as $i => $source) {
+            $archiver->createTar($this->tmp.$source, $this->tmp.'/out'.$i.'.tar');
+            self::assertSame(sha1_file($this->tmp.'/expected.tar'), sha1_file($this->tmp.'/out'.$i.'.tar'), $source);
+        }
+    }
+
+    /**
+     * @dataProvider provideWriters
+     */
+    public function testOutputIsNeverWrittenThroughASymlink(string $writer): void
+    {
+        if (Filesystem::isWindows()) {
+            self::markTestSkipped('POSIX only');
+        }
+        $zstd = new ZstdCli(self::zstdCli());
+        if (!$zstd->isAvailable()) {
+            self::markTestSkipped('zstd is not available');
+        }
+        // a zstd that plants a symlink at the archive's path first, like someone else could while the tar is written
+        $shim = $this->tmp.'/zstd-shim';
+        file_put_contents($shim, "#!/bin/sh\n[ \"\$1\" = -V ] || ln -s ".escapeshellarg($this->tmp.'/elsewhere').' '.escapeshellarg($this->tmp.'/out.tar.zst')."\nexec ".escapeshellarg($zstd->getCommand('x')[0]).' "$@"'."\n");
+        chmod($shim, 0755);
+        if ($writer === Archiver::METHOD_BUNDLED) {
+            $this->requireCreate();
+            $archiver = new Archiver($this->tmp.'/cache', [Archiver::METHOD_BUNDLED], self::bundledBinary(), $shim);
+        } else {
+            $archiver = new Archiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, $shim);
+        }
+        mkdir($this->tmp.'/src');
+        file_put_contents($this->tmp.'/src/a', 'data');
+        try {
+            $archiver->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
+            self::fail('Expected an exception');
+        } catch (ExtractionException $e) {
+            self::assertStringContainsString('already exists', $e->getMessage());
+        }
+        self::assertFalse(file_exists($this->tmp.'/elsewhere'));
+        self::assertTrue(is_link($this->tmp.'/out.tar.zst'));
+        self::assertSame(['out.tar.zst', 'src', 'zstd-shim'], array_values(array_diff((array) scandir($this->tmp), ['.', '..', 'cache', 'probe'])));
     }
 }

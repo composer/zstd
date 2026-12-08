@@ -2,13 +2,14 @@
 //!
 //! Usage: zstd-extract [--max-size=<bytes>] <archive.tar.zst> <destination>
 //!        zstd-extract [--max-size=<bytes>] --decompress <file.zst> <output>
-//!        zstd-extract --create <directory> <output.tar>
+//!        zstd-extract --create [--case-sensitive] <directory> <output.tar>
 //!        zstd-extract --version
 //!
 //! --decompress writes a plain zstd file to <output>, which must not exist. It is left partial on failure.
 //!
 //! --create writes <directory> as an uncompressed tar to <output.tar>, which must not exist, or to stdout with "-".
-//! It refuses anything extraction would reject on some platform, and removes <output.tar> on failure.
+//! It refuses anything extraction would reject on some platform, and removes <output.tar> on failure. That
+//! includes names in a directory that only differ by case, which --case-sensitive allows.
 //!
 //! Exit codes: 0 success, 1 invalid or unsafe archive, 2 usage error, 3 I/O error.
 //!
@@ -873,7 +874,11 @@ fn main() {
         return;
     }
     if args.len() == 4 && args[1] == b"--create" {
-        create::create_tar(&args[2], &args[3]);
+        create::create_tar(&args[2], &args[3], false);
+        return;
+    }
+    if args.len() == 5 && args[1] == b"--create" && args[2] == b"--case-sensitive" {
+        create::create_tar(&args[3], &args[4], true);
         return;
     }
     let mut max_size = u64::MAX;
@@ -895,7 +900,7 @@ fn main() {
     if args.len() != 3 {
         eprintln!("Usage: zstd-extract [--max-size=<bytes>] <archive.tar.zst> <destination>");
         eprintln!("       zstd-extract [--max-size=<bytes>] --decompress <file.zst> <output>");
-        eprintln!("       zstd-extract --create <directory> <output.tar>");
+        eprintln!("       zstd-extract --create [--case-sensitive] <directory> <output.tar>");
         exit(EXIT_USAGE);
     }
     if raw {

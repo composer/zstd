@@ -157,16 +157,18 @@ final class NativeExtractor
     /**
      * Writes $source as a tar to $tar, see TarWriter.
      *
-     * @param string $tar a path which must not exist; it is removed on failure
+     * @param string $tar           a path which must not exist; it is removed on failure
+     * @param bool   $caseSensitive allow names in a directory that only differ by case
      * @return bool false if the binary could not be used and the caller should fall back to TarWriter
      * @throws ExtractionException when the binary ran and rejected the tree or failed to write it
      */
-    public function createTar(string $source, string $tar): bool
+    public function createTar(string $source, string $tar, bool $caseSensitive = false): bool
     {
         if (!$this->isAvailable()) {
             return false;
         }
-        $result = $this->run([(string) $this->command, '--create', $source, $tar], 2);
+        $args = $caseSensitive ? ['--create', '--case-sensitive', $source, $tar] : ['--create', $source, $tar];
+        $result = $this->run(array_merge([(string) $this->command], $args), 2);
         if ($result === null) {
             return $this->unavailable('could not start '.$this->command);
         }
