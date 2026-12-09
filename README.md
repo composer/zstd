@@ -308,7 +308,8 @@ Tar safety rules
   on the real filesystem, following other links like the OS would. If any step leaves the destination, or there
   are more than 40 hops, all symlinks are removed and extraction fails. The same happens when verifying all
   symlinks takes more than a million path components, which no real archive comes close to. Targets that don't
-  exist yet are resolved lexically.
+  exist yet are resolved lexically. A target that continues past a file (`file/..`) fails as well: it leads
+  nowhere, and PHP cannot create such a link.
 - File modes are `0666` or `0777` (if any execute bit is set) minus the umask. Owners and timestamps are not
   restored.
 

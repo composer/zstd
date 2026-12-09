@@ -238,13 +238,13 @@ final class TarWriter
         foreach ($this->links as [$rel, $target]) {
             // without symlinks to follow, only check that the target stays inside lexically
             if (Filesystem::isWindows() && !self::staysInsideLexically($rel, $target)) {
-                throw self::escapingLink($rel, $target);
+                throw self::unsafeLink($rel, $target, 'resolves outside of the source directory');
             }
         }
         if (!Filesystem::isWindows()) {
-            $escaping = $this->rules->findEscapingLink($source, $this->links);
-            if ($escaping !== null) {
-                throw self::escapingLink($escaping[0], $escaping[1]);
+            $unsafe = $this->rules->findEscapingLink($source, $this->links);
+            if ($unsafe !== null) {
+                throw self::unsafeLink($unsafe[0], $unsafe[1], $unsafe[2]);
             }
         }
     }
@@ -266,9 +266,9 @@ final class TarWriter
         return true;
     }
 
-    private static function escapingLink(string $rel, string $target): ExtractionException
+    private static function unsafeLink(string $rel, string $target, string $why): ExtractionException
     {
-        return new ExtractionException(sprintf('Unsafe symlink "%s" -> "%s": resolves outside of the source directory', $rel, $target));
+        return new ExtractionException(sprintf('Unsafe symlink "%s" -> "%s": %s', $rel, $target, $why));
     }
 
     /**

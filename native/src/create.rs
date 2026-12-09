@@ -367,6 +367,7 @@ fn archive(w: &mut impl Write, src: &Path, case_sensitive: bool) -> Res<()> {
             dirs: HashMap::new(),
             links,
             link_steps: 0,
+            link_through_file: false,
         };
         for i in 0..ctx.links.len() {
             if !ctx.link_stays_inside(i) {
@@ -374,9 +375,14 @@ fn archive(w: &mut impl Write, src: &Path, case_sensitive: bool) -> Res<()> {
                 return Err((
                     EXIT_INVALID,
                     format!(
-                        "unsafe symlink \"{}\" -> \"{}\": resolves outside of the source directory",
+                        "unsafe symlink \"{}\" -> \"{}\": {}",
                         lossy(&l.rel),
-                        lossy(&l.target)
+                        lossy(&l.target),
+                        if ctx.link_through_file {
+                            "leads through a file"
+                        } else {
+                            "resolves outside of the source directory"
+                        }
                     ),
                 ));
             }

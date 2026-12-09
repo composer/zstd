@@ -82,6 +82,9 @@ class BadActorTest extends TestCase
                 'symlink escaping through chain' => [(new TarBuilder())->symlink('a', 'b')->symlink('b', 'c/..')->symlink('c', '../outside'), '{resolves outside}'],
                 'symlink loop' => [(new TarBuilder())->symlink('a', 'b')->symlink('b', 'a'), '{resolves outside}'],
                 'symlink self loop' => [(new TarBuilder())->symlink('a', 'a'), '{resolves outside}'],
+                'symlink through a file' => [(new TarBuilder())->file('a', 'x')->symlink('l', 'a/..'), '{^Unsafe symlink "l" -> "a/\.\.": leads through a file$}'],
+                'symlink into a file' => [(new TarBuilder())->file('a', 'x')->symlink('l', 'a/b'), '{leads through a file}'],
+                'symlink through a later link to a file' => [(new TarBuilder())->file('d/a', 'x')->symlink('l', 'm/../a')->symlink('m', 'd/a'), '{leads through a file}'],
                 'symlinks too expensive to verify' => [self::symlinkMaze(), '{^Symlinks take too many steps to verify$}'],
                 'symlinks of dot components too expensive to verify' => [self::dotMaze(), '{^Symlinks take too many steps to verify$}'],
             ];

@@ -242,6 +242,9 @@ struct Ctx {
     links: Vec<Link>,
     #[cfg_attr(windows, allow(dead_code))]
     link_steps: u64,
+    /// why link_stays_inside() last failed: the target continues past a file
+    #[cfg_attr(windows, allow(dead_code))]
+    link_through_file: bool,
 }
 
 struct Link {
@@ -355,7 +358,8 @@ impl Ctx {
     }
 
     /// Walks the link target on the real filesystem, following links like the kernel would, and fails as soon
-    /// as any step would leave the destination. Missing components are resolved lexically.
+    /// as any step would leave the destination. Missing components are resolved lexically. A target continuing
+    /// past a file fails too: it leads nowhere, and PHP's symlink() refuses to create such a link.
     #[cfg(unix)]
     fn link_stays_inside(&mut self, i: usize) -> bool {
         use std::os::unix::ffi::OsStrExt;
@@ -399,7 +403,12 @@ impl Ctx {
                 return false;
             }
             let full = self.full_path(&cur);
-            if ptype(&full) == PType::Link {
+            let t = ptype(&full);
+            if matches!(t, PType::File | PType::Other) && rem[p..].iter().any(|&c| c != b'/') {
+                self.link_through_file = true;
+                return false;
+            }
+            if t == PType::Link {
                 let Ok(t) = fs::read_link(&full) else {
                     return false;
                 };
@@ -846,9 +855,14 @@ fn extract(ctx: &mut Ctx, f: File, max_size: u64) {
             fail(
                 EXIT_INVALID,
                 format!(
-                    "unsafe symlink \"{}\" -> \"{}\": resolves outside of the destination",
+                    "unsafe symlink \"{}\" -> \"{}\": {}",
                     lossy(&l.rel),
-                    lossy(&l.target)
+                    lossy(&l.target),
+                    if ctx.link_through_file {
+                        "leads through a file"
+                    } else {
+                        "resolves outside of the destination"
+                    }
                 ),
             );
         }
@@ -949,6 +963,7 @@ fn main() {
         dirs: HashMap::new(),
         links: Vec::new(),
         link_steps: 0,
+        link_through_file: false,
     };
     extract(&mut ctx, f, max_size);
 }

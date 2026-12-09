@@ -234,6 +234,11 @@ class CreateTarTest extends TestCase
                 symlink('..', $dir.'/sub/up');
                 symlink('sub/up/..', $dir.'/link');
             }, 'resolves outside of the source directory'],
+            'symlink through a file' => [static function (string $dir): void {
+                // in this order: symlink() refuses such a target once the file exists
+                symlink('later/..', $dir.'/link');
+                file_put_contents($dir.'/later', '');
+            }, 'unsafe symlink "link" -> "later/..": leads through a file'],
             'absolute symlink' => [static function (string $dir): void {
                 symlink('/etc/passwd', $dir.'/link');
             }, 'unsafe symlink "link" -> "/etc/passwd"'],

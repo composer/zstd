@@ -51,6 +51,8 @@ final class TarExtractor
     private $createdLinks = [];
     /** @var int */
     private $linkSteps = 0;
+    /** @var bool why linkStaysInside() last failed: the target continues past a file */
+    private $linkThroughFile = false;
 
     /**
      * @param bool|null $windows apply Windows rules, defaults to the current platform
@@ -182,7 +184,7 @@ final class TarExtractor
                     if ($this->linkSteps > self::MAX_LINK_STEPS) {
                         throw new ExtractionException('Symlinks take too many steps to verify');
                     }
-                    throw new ExtractionException(sprintf('Unsafe symlink "%s" -> "%s": resolves outside of the destination', $rel, $target));
+                    throw new ExtractionException(sprintf('Unsafe symlink "%s" -> "%s": %s', $rel, $target, $this->linkThroughFile ? 'leads through a file' : 'resolves outside of the destination'));
                 }
             }
         }
@@ -434,6 +436,11 @@ final class TarExtractor
                 if (self::type($full) !== 0) {
                     throw new ExtractionException(sprintf('%s conflicts with an existing entry', $rel));
                 }
+                // symlink() refuses a target continuing past a file, which the check of all links rejects too
+                if (!$this->linkStaysInside($rel, $target) && $this->linkThroughFile) {
+                    $this->removeLinks();
+                    throw new ExtractionException(sprintf('Unsafe symlink "%s" -> "%s": leads through a file', $rel, $target));
+                }
                 throw new ExtractionException(sprintf('Cannot create symlink %s: %s', $rel, self::lastError()));
             }
             $this->createdLinks[] = $full;
@@ -451,7 +458,7 @@ final class TarExtractor
      * Checks the links of an existing tree the way extraction would check them once created, for TarWriter.
      *
      * @param list<array{string, string}> $links [path relative to $root, target]
-     * @return array{string, string}|null the first link resolving outside of $root
+     * @return array{string, string, string}|null the first link extraction would refuse: path, target, reason
      */
     public function findEscapingLink(string $root, array $links): ?array
     {
@@ -459,7 +466,7 @@ final class TarExtractor
         $this->linkSteps = 0;
         foreach ($links as $link) {
             if (!$this->linkStaysInside($link[0], $link[1])) {
-                return $link;
+                return [$link[0], $link[1], $this->linkThroughFile ? 'leads through a file' : 'resolves outside of the source directory'];
             }
         }
 
@@ -468,10 +475,12 @@ final class TarExtractor
 
     /**
      * Walks the link target on the real filesystem, following links like the kernel would, and fails as soon as
-     * any step would leave the destination. Missing components are resolved lexically.
+     * any step would leave the destination. Missing components are resolved lexically. A target continuing past
+     * a file fails too: it leads nowhere, and symlink() refuses to create such a link.
      */
     private function linkStaysInside(string $rel, string $target): bool
     {
+        $this->linkThroughFile = false;
         $slash = strrpos($rel, '/');
         $cur = $slash === false ? [] : explode('/', substr($rel, 0, $slash));
         // reversed, so components are taken from the end: array_shift() would make long targets quadratic
@@ -509,6 +518,10 @@ final class TarExtractor
                 foreach (array_reverse(explode('/', $t)) as $part) {
                     $rem[] = $part;
                 }
+            } elseif (file_exists($full) && !is_dir($full) && implode('', $rem) !== '') {
+                $this->linkThroughFile = true;
+
+                return false;
             }
         }
 
