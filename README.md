@@ -285,6 +285,21 @@ same path, its hash checked against `bin/SHA256SUMS`, which then has to be shipp
 So only the current user (or root) could swap the file between the check and execution, and they can already
 do anything that process can.
 
+### Read-only filesystems
+
+When that copy is not possible, e.g. in a container with a read-only filesystem, the other methods are used. To
+keep the bundled binary available, install it beforehand:
+
+```php
+$path = Extractor::installBinary($dir); // $dir/zstd-extract-<platform>, pass a name from getBinaryNames() for another platform
+```
+
+It is looked up at the path in the `COMPOSER_ZSTD_BINARY` environment variable (a file, or the directory it is
+in), then next to the running phar, and runs in place from there. It is only used when its SHA-256 matches
+`bin/SHA256SUMS` of the running version, so an outdated one is ignored and has to be installed again after an
+update. Its location is not checked any further: anyone able to write there or to set the variable can replace
+the phar or the process's environment as well.
+
 Tar safety rules
 ----------------
 

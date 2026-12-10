@@ -103,6 +103,114 @@ class NativeExtractorTest extends TestCase
     }
 
     /**
+     * What SHA256SUMS lists, not a local build from ZSTD_EXTRACT_BINARY.
+     */
+    private function requireListedBinary(): string
+    {
+        $name = (string) NativeExtractor::getPlatformBinaryName();
+        if ($name === '' || !is_file(\dirname(__DIR__).'/bin/'.$name)) {
+            self::markTestSkipped('No bundled binary for this platform');
+        }
+
+        return $name;
+    }
+
+    public function testInstalledBinaryRunsInPlace(): void
+    {
+        $name = $this->requireListedBinary();
+        mkdir($this->tmp.'/inst');
+        $path = Extractor::installBinary($this->tmp.'/inst');
+        self::assertSame($this->tmp.'/inst/'.$name, $path);
+        self::assertSame(['.', '..', $name], scandir($this->tmp.'/inst'));
+        self::assertTrue(is_executable($path));
+        self::assertContains($name, Extractor::getBinaryNames());
+
+        // a missing binary and one which has to be copied out (as from a phar) both use the installed one
+        foreach ([$this->tmp.'/missing', 'file://'.\dirname(__DIR__).'/bin/'.$name] as $i => $source) {
+            $native = new NativeExtractor($this->tmp.'/cache', $source, null, [$this->tmp.'/nope', $path]);
+            self::assertTrue($native->extract($this->archive(), $this->tmp.'/dest'.$i, Extractor::DEFAULT_MAX_SIZE), (string) $native->getUnavailableReason());
+            self::assertNull($native->getUnavailableReason());
+            self::assertSame(['a' => 'file:hello'], self::tree($this->tmp.'/dest'.$i));
+            self::assertSame($path, $native->getCommand('a', 'b', 1)[0]);
+        }
+        self::assertFalse(file_exists($this->tmp.'/cache'));
+    }
+
+    public function testInstalledBinaryIsFoundThroughTheEnvironment(): void
+    {
+        $this->requireListedBinary();
+        $path = Extractor::installBinary($this->tmp);
+        $previous = $_SERVER['COMPOSER_ZSTD_BINARY'] ?? null;
+        try {
+            foreach ([$this->tmp, $path] as $value) {
+                $_SERVER['COMPOSER_ZSTD_BINARY'] = $value;
+                self::assertSame([$path], NativeExtractor::installedCandidates());
+            }
+        } finally {
+            if ($previous === null) {
+                unset($_SERVER['COMPOSER_ZSTD_BINARY']);
+            } else {
+                $_SERVER['COMPOSER_ZSTD_BINARY'] = $previous;
+            }
+        }
+    }
+
+    public function testInstalledBinaryMustMatchItsHash(): void
+    {
+        $name = $this->requireListedBinary();
+        // would report success for anything if it ran
+        $fake = Filesystem::isWindows() ? 'not the binary' : "#!/bin/sh\necho 'zstd-extract 0'\n";
+        file_put_contents($this->tmp.'/'.$name, $fake);
+        chmod($this->tmp.'/'.$name, 0755);
+
+        $native = new NativeExtractor($this->tmp.'/cache', $this->tmp.'/missing', null, [$this->tmp.'/'.$name]);
+        self::assertFalse($native->isAvailable());
+        self::assertStringContainsString('does not exist', (string) $native->getUnavailableReason());
+        self::assertStringContainsString('was ignored: it is not the binary of this version', (string) $native->getUnavailableReason());
+
+        // the copy to the cache directory is still used
+        $native = new NativeExtractor($this->tmp.'/cache', 'file://'.\dirname(__DIR__).'/bin/'.$name, null, [$this->tmp.'/'.$name]);
+        self::assertTrue($native->extract($this->archive(), $this->tmp.'/dest', Extractor::DEFAULT_MAX_SIZE));
+        self::assertCount(1, self::glob($this->tmp.'/cache/zstd/*-'.$name));
+        self::assertSame($fake, file_get_contents($this->tmp.'/'.$name));
+    }
+
+    public function testInstalledBinaryMustBeExecutable(): void
+    {
+        if (Filesystem::isWindows()) {
+            self::markTestSkipped('POSIX only');
+        }
+        $this->requireListedBinary();
+        $path = Extractor::installBinary($this->tmp);
+        chmod($path, 0644);
+        $native = new NativeExtractor($this->tmp.'/cache', $this->tmp.'/missing', null, [$path]);
+        self::assertFalse($native->isAvailable());
+        self::assertStringContainsString('it is not executable', (string) $native->getUnavailableReason());
+    }
+
+    public function testInstallReplacesALinkInsteadOfFollowingIt(): void
+    {
+        if (Filesystem::isWindows()) {
+            self::markTestSkipped('POSIX only');
+        }
+        $name = $this->requireListedBinary();
+        mkdir($this->tmp.'/inst');
+        file_put_contents($this->tmp.'/victim', 'untouched');
+        symlink($this->tmp.'/victim', $this->tmp.'/inst/'.$name);
+        $path = Extractor::installBinary($this->tmp.'/inst');
+        self::assertFalse(is_link($path));
+        self::assertSame('untouched', file_get_contents($this->tmp.'/victim'));
+        self::assertSame(hash_file('sha256', \dirname(__DIR__).'/bin/'.$name), hash_file('sha256', $path));
+    }
+
+    public function testInstallRejectsUnknownBinaries(): void
+    {
+        $this->expectException(ExtractionException::class);
+        $this->expectExceptionMessage('is not bundled');
+        Extractor::installBinary($this->tmp, '../SHA256SUMS');
+    }
+
+    /**
      * @return array<string, array{callable(string, string): string, string}>
      */
     public static function provideBadDownloads(): array

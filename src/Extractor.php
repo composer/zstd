@@ -77,6 +77,32 @@ final class Extractor
     }
 
     /**
+     * Copies the bundled binary to $dir, where it runs in place instead of being copied to the cache directory.
+     *
+     * This is for read-only filesystems. It is found when $dir is the directory of the running phar, or when the
+     * COMPOSER_ZSTD_BINARY environment variable is set to $dir or to the returned path, and it is only used as long
+     * as it matches bin/SHA256SUMS of the running version.
+     *
+     * @param string|null $name one of getBinaryNames(), defaults to the binary for this platform
+     * @return string the path it was written to
+     * @throws ExtractionException
+     */
+    public static function installBinary(string $dir, ?string $name = null): string
+    {
+        return NativeExtractor::install($dir, $name);
+    }
+
+    /**
+     * File names of the bundled binaries, for all platforms.
+     *
+     * @return list<string>
+     */
+    public static function getBinaryNames(): array
+    {
+        return NativeExtractor::getBinaryNames();
+    }
+
+    /**
      * Extracts a .tar.zst archive.
      *
      * A method that is not available is skipped. A method that runs and rejects the archive throws, the next

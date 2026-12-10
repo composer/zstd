@@ -15,7 +15,8 @@ namespace Composer\Zstd;
  * Runs the bundled zstd-extract binary.
  *
  * The binary runs in place when it is a plain executable file on disk. When it cannot (inside a phar, or not
- * executable), it is copied into the "zstd" subdirectory of Composer's cache directory first, see prepareCopy()
+ * executable), a pre-installed copy matching bin/SHA256SUMS is used if there is one, see installedCandidates().
+ * Otherwise it is copied into the "zstd" subdirectory of Composer's cache directory first, see prepareCopy()
  * for how that is kept safe. When it is not shipped at all (e.g. left out of a phar), a downloader can fetch it,
  * and it must match its hash from bin/SHA256SUMS.
  *
@@ -29,6 +30,9 @@ final class NativeExtractor
     private const EXIT_IO = 3;
     /** shell "cannot execute"/"not found", Windows loader errors (DLL not found, bad image, DLL init failed) */
     private const EXEC_FAILED = [126, 127, 0xC0000135, 0xC000007B, 0xC0000142];
+
+    /** path of a pre-installed binary, or of the directory holding it */
+    public const ENV_BINARY = 'COMPOSER_ZSTD_BINARY';
 
     /** @var string|null */
     private $cacheDir;
@@ -44,18 +48,25 @@ final class NativeExtractor
     private $path;
     /** @var (callable(string, string): string)|null */
     private $downloader;
+    /** @var list<string>|null */
+    private $installedPaths;
+    /** @var string|null why a pre-installed binary was not used */
+    private $installedIgnored;
 
     /**
      * @param string|null                             $cacheDir   where the binary may be copied when it cannot run in place
      * @param string|null                             $binaryPath overrides the bundled binary
      * @param (callable(string, string): string)|null $downloader fetches the binary when it is not shipped, given its
      *                                                            file name and SHA-256; returns its contents
+     * @param list<string>|null                       $installedPaths pre-installed binaries to look for, defaults to
+     *                                                            installedCandidates()
      */
-    public function __construct(?string $cacheDir = null, ?string $binaryPath = null, ?callable $downloader = null)
+    public function __construct(?string $cacheDir = null, ?string $binaryPath = null, ?callable $downloader = null, ?array $installedPaths = null)
     {
         $this->cacheDir = $cacheDir;
         $this->binaryPath = $binaryPath;
         $this->downloader = $downloader;
+        $this->installedPaths = $installedPaths;
     }
 
     public function __destruct()
@@ -279,9 +290,19 @@ final class NativeExtractor
         }
         $source = $this->locateSource();
         if ($source === null) {
-            return false;
+            $installed = $this->useInstalled();
+            if ($installed === null) {
+                return $this->unavailable($this->unavailableReason.$this->installedIgnored);
+            }
+            $this->unavailableReason = null;
+
+            return $installed;
         }
         if (\is_array($source)) {
+            $installed = $this->useInstalled();
+            if ($installed !== null) {
+                return $installed;
+            }
             [$name, $hash] = $source;
             $downloader = $this->downloader;
             \assert($downloader !== null);
@@ -295,7 +316,7 @@ final class NativeExtractor
                     return $data;
                 });
             } catch (\Throwable $e) {
-                return $this->unavailable($e->getMessage());
+                return $this->unavailable($e->getMessage().$this->installedIgnored);
             }
         }
         $inPlace = self::inPlaceCommand($source);
@@ -303,6 +324,10 @@ final class NativeExtractor
             $this->path = $inPlace;
 
             return $inPlace;
+        }
+        $installed = $this->useInstalled();
+        if ($installed !== null) {
+            return $installed;
         }
 
         try {
@@ -320,8 +345,131 @@ final class NativeExtractor
                 return $data;
             });
         } catch (ExtractionException $e) {
-            return $this->unavailable($e->getMessage());
+            return $this->unavailable($e->getMessage().$this->installedIgnored);
         }
+    }
+
+    /**
+     * Where a binary may be pre-installed, for when the cache directory cannot be written to (read-only
+     * filesystems): the COMPOSER_ZSTD_BINARY environment variable, then next to the running phar.
+     *
+     * @return list<string>
+     */
+    public static function installedCandidates(): array
+    {
+        $name = self::getPlatformBinaryName();
+        if ($name === null) {
+            return [];
+        }
+        $paths = [];
+        $env = self::env(self::ENV_BINARY);
+        if ($env !== null) {
+            $paths[] = is_dir($env) ? rtrim($env, '/\\').'/'.$name : $env;
+        }
+        $phar = strpos(__FILE__, 'phar://') === 0 && class_exists('Phar') ? \Phar::running(false) : '';
+        if ($phar !== '') {
+            $paths[] = \dirname($phar).'/'.$name;
+        }
+
+        return $paths;
+    }
+
+    /**
+     * Copies a bundled binary into $dir, for installedCandidates() to find it there.
+     *
+     * @param string|null $name defaults to the binary for this platform
+     * @return string the path it was written to
+     * @throws ExtractionException
+     */
+    public static function install(string $dir, ?string $name = null): string
+    {
+        $name = $name ?? self::getPlatformBinaryName();
+        if ($name === null) {
+            throw new ExtractionException('There is no binary for '.\PHP_OS_FAMILY.'/'.php_uname('m'));
+        }
+        $hash = self::expectedHash($name);
+        $data = $hash !== null ? @file_get_contents(\dirname(__DIR__).'/bin/'.$name) : false;
+        if ($hash === null || $data === false) {
+            throw new ExtractionException('The binary '.$name.' is not bundled');
+        }
+        if (hash('sha256', $data) !== $hash) {
+            throw new ExtractionException('The bundled '.$name.' does not match its SHA-256 '.$hash);
+        }
+        if (!is_dir($dir)) {
+            throw new ExtractionException($dir.' is not a directory');
+        }
+        $dir = rtrim($dir, '/\\');
+        // written under a random name then renamed, so that a link planted at the target is replaced, not followed
+        $tmp = $dir.'/.'.$name.'-'.bin2hex(random_bytes(8));
+        $out = @fopen($tmp, 'xb');
+        if ($out === false || fwrite($out, $data) !== \strlen($data) || !fclose($out)
+            || !@chmod($tmp, 0755) || !@rename($tmp, $dir.'/'.$name)
+        ) {
+            @unlink($tmp);
+            throw new ExtractionException('Could not write '.$dir.'/'.$name);
+        }
+
+        return $dir.'/'.$name;
+    }
+
+    /**
+     * Names of the bundled binaries.
+     *
+     * @return list<string>
+     */
+    public static function getBinaryNames(): array
+    {
+        $sums = (string) @file_get_contents(\dirname(__DIR__).'/bin/SHA256SUMS');
+        preg_match_all('{^[0-9a-f]{64}  (zstd-extract-[a-z0-9_.-]+)$}m', $sums, $m);
+
+        return array_values(array_filter($m[1], static function (string $name): bool {
+            return substr($name, -9) !== '.cdx.json' && is_file(\dirname(__DIR__).'/bin/'.$name);
+        }));
+    }
+
+    /**
+     * Runs a pre-installed binary in place, if one matches bin/SHA256SUMS.
+     *
+     * The location is not checked like the cache directory is: whoever can write there, or set the environment
+     * variable, can already replace the phar or tamper with this process. The hash makes sure it is the binary of
+     * this very version.
+     */
+    private function useInstalled(): ?string
+    {
+        $name = self::getPlatformBinaryName();
+        $hash = $name !== null ? self::expectedHash($name) : null;
+        if ($hash === null) {
+            return null;
+        }
+        foreach ($this->installedPaths ?? self::installedCandidates() as $path) {
+            if (strpos($path, '://') !== false || !is_file($path)) {
+                continue;
+            }
+            $h = is_executable($path) ? @fopen($path, 'rb') : false;
+            if ($h === false) {
+                $this->installedIgnored = ' ('.$path.' was ignored: it is not executable)';
+                continue;
+            }
+            $ctx = hash_init('sha256');
+            hash_update_stream($ctx, $h);
+            if (hash_final($ctx) !== $hash) {
+                fclose($h);
+                $this->installedIgnored = ' ('.$path.' was ignored: it is not the binary of this version)';
+                continue;
+            }
+
+            $this->path = $path;
+            if (\PHP_OS_FAMILY === 'Linux' && is_dir('/proc/self/fd')) {
+                $this->handle = $h;
+
+                return '/proc/self/fd/3';
+            }
+            fclose($h);
+
+            return $path;
+        }
+
+        return null;
     }
 
     /**
