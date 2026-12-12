@@ -52,7 +52,8 @@ final class Extractor
      *                                                 defaults to the location Composer uses
      * @param list<self::METHOD_*>|null  $methods      methods to try, in order; the first available one is used
      *                                                 (defaults to getMethodOrder())
-     * @param string|null                $bundledPath  overrides the bundled binary
+     * @param string|null                $binaryPath   a pre-installed copy of the bundled binary, or the directory it is in, see
+     *                                                 installBinary(); it is only used if it matches bin/SHA256SUMS
      * @param string|null                $zstdCliPath  zstd executable to use instead of looking it up in PATH
      * @param int                        $maxSize      archives decompressing to more bytes than this (the size of the
      *                                                 tar stream) are rejected
@@ -60,7 +61,7 @@ final class Extractor
      *                                                 platform when it is not shipped (e.g. left out of a phar), and
      *                                                 returns its contents; they must match bin/SHA256SUMS
      */
-    public function __construct(?string $cacheDir = null, ?array $methods = null, ?string $bundledPath = null, ?string $zstdCliPath = null, int $maxSize = self::DEFAULT_MAX_SIZE, ?callable $binaryDownloader = null)
+    public function __construct(?string $cacheDir = null, ?array $methods = null, ?string $binaryPath = null, ?string $zstdCliPath = null, int $maxSize = self::DEFAULT_MAX_SIZE, ?callable $binaryDownloader = null)
     {
         if ($maxSize < 1) {
             throw new \InvalidArgumentException('The maximum size must be positive');
@@ -72,16 +73,16 @@ final class Extractor
             }
         }
         $this->methods = $methods;
-        $this->bundled = new NativeExtractor($cacheDir, $bundledPath, $binaryDownloader);
+        $this->bundled = new NativeExtractor($cacheDir, null, $binaryDownloader, $binaryPath !== null ? NativeExtractor::installedCandidates($binaryPath) : null);
         $this->cli = new ZstdCli($zstdCliPath);
     }
 
     /**
      * Copies the bundled binary to $dir, where it runs in place instead of being copied to the cache directory.
      *
-     * This is for read-only filesystems. It is found when $dir is the directory of the running phar, or when the
-     * COMPOSER_ZSTD_BINARY environment variable is set to $dir or to the returned path, and it is only used as long
-     * as it matches bin/SHA256SUMS of the running version.
+     * This is for read-only filesystems. It is found when $dir is the directory of the running phar, or when $dir
+     * or the returned path is given as $binaryPath or in the COMPOSER_ZSTD_BINARY environment variable, and it is
+     * only used as long as it matches bin/SHA256SUMS of the running version.
      *
      * @param string|null $name one of getBinaryNames(), defaults to the binary for this platform
      * @return string the path it was written to

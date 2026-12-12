@@ -11,6 +11,7 @@
 
 namespace Composer\Zstd\Tests;
 
+use Composer\Zstd\Archiver;
 use Composer\Zstd\ExtZstd;
 use Composer\Zstd\Extraction;
 use Composer\Zstd\Extractor;
@@ -104,13 +105,50 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * An extractor running $binary as the bundled one, e.g. a fresh build, which the public API has no way to do.
+     *
+     * @param list<string>|null $methods
+     * @param (callable(string, string): string)|null $downloader
+     */
+    protected static function newExtractor(?string $cacheDir = null, ?array $methods = null, ?string $binary = null, ?string $zstdCli = null, int $maxSize = Extractor::DEFAULT_MAX_SIZE, ?callable $downloader = null): Extractor
+    {
+        /** @phpstan-ignore argument.type */
+        $extractor = new Extractor($cacheDir, $methods, null, $zstdCli, $maxSize, $downloader);
+        self::setBundled($extractor, new NativeExtractor($cacheDir, $binary, $downloader, []));
+
+        return $extractor;
+    }
+
+    /**
+     * @param list<string>|null $methods
+     */
+    protected static function newArchiver(?string $cacheDir = null, ?array $methods = null, ?string $binary = null, ?string $zstdCli = null): Archiver
+    {
+        /** @phpstan-ignore argument.type */
+        $archiver = new Archiver($cacheDir, $methods, null, $zstdCli);
+        self::setBundled($archiver, new NativeExtractor($cacheDir, $binary, null, []));
+
+        return $archiver;
+    }
+
+    /**
+     * @param Extractor|Archiver $object
+     */
+    private static function setBundled($object, NativeExtractor $native): void
+    {
+        $property = new \ReflectionProperty($object, 'bundled');
+        $property->setAccessible(true);
+        $property->setValue($object, $native);
+    }
+
+    /**
      * An extractor restricted to a single method.
      */
     protected function extractor(string $method, int $maxSize = Extractor::DEFAULT_MAX_SIZE): Extractor
     {
         foreach (Extractor::METHODS as $known) {
             if ($known === $method) {
-                return new Extractor($this->tmp.'/cache', [$known], self::bundledBinary(), self::zstdCli(), $maxSize);
+                return self::newExtractor($this->tmp.'/cache', [$known], self::bundledBinary(), self::zstdCli(), $maxSize);
             }
         }
         throw new \LogicException('Unknown method '.$method);

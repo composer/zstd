@@ -218,7 +218,7 @@ class ExtractorTest extends TestCase
     {
         self::assertSame(1024 * 1024 * 1024, Extractor::DEFAULT_MAX_SIZE);
         $this->expectException(\InvalidArgumentException::class);
-        new Extractor(null, null, null, null, 0);
+        self::newExtractor(null, null, null, null, 0);
     }
 
     /**
@@ -309,7 +309,7 @@ class ExtractorTest extends TestCase
     public function testDecompressFallsBack(): void
     {
         $archive = $this->writeArchive(TarBuilder::zstdFrame('x'));
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/missing');
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/missing');
         $extractor->decompress($archive, $this->tmp.'/out');
         self::assertSame(Extractor::METHOD_PHP, $extractor->getLastMethod());
         self::assertSame('x', file_get_contents($this->tmp.'/out'));
@@ -326,7 +326,7 @@ class ExtractorTest extends TestCase
 
     public function testDefaultMethodOrderFallsBackToPhp(): void
     {
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_ZSTD_CLI, Extractor::METHOD_PHP], $this->tmp.'/missing', $this->tmp.'/missing-zstd');
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_ZSTD_CLI, Extractor::METHOD_PHP], $this->tmp.'/missing', $this->tmp.'/missing-zstd');
         $extractor->extract($this->writeArchive((new TarBuilder())->file('a', 'x')->zst()), $this->tmp.'/dest');
         self::assertSame(Extractor::METHOD_PHP, $extractor->getLastMethod());
         self::assertSame([Extractor::METHOD_BUNDLED, Extractor::METHOD_ZSTD_CLI], array_keys($extractor->getUnavailableReasons()));
@@ -334,7 +334,7 @@ class ExtractorTest extends TestCase
 
     public function testNoMethodAvailable(): void
     {
-        $extractor = new Extractor(null, [Extractor::METHOD_BUNDLED], $this->tmp.'/missing');
+        $extractor = self::newExtractor(null, [Extractor::METHOD_BUNDLED], $this->tmp.'/missing');
         $this->expectException(ExtractionException::class);
         $this->expectExceptionMessage('No extraction method is available');
         $extractor->extract($this->writeArchive((new TarBuilder())->file('a', 'x')->zst()), $this->tmp.'/dest');

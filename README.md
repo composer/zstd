@@ -77,7 +77,8 @@ Constructor arguments, all optional:
   `COMPOSER_HOME/cache`, `%LOCALAPPDATA%/Composer`, `~/Library/Caches/composer`, `$XDG_CACHE_HOME/composer`…,
   resolved like `Composer\Factory::getCacheDir()`).
 - `$methods`: methods to try, in order. The first available one is used.
-- `$bundledPath`: another `zstd-extract` binary to use instead of the bundled one.
+- `$binaryPath`: a pre-installed copy of the bundled binary, or the directory it is in, for read-only filesystems
+  (see below). It is only used if it matches `bin/SHA256SUMS`.
 - `$zstdCliPath`: a `zstd` executable to use instead of looking one up in `PATH`.
 - `$maxSize`: the most an archive may decompress to, in bytes (the size of the tar stream). Defaults to 1024MB
   (`Extractor::DEFAULT_MAX_SIZE`). Larger archives are rejected, by every method.
@@ -121,7 +122,7 @@ holds on to each directory it walks, PHP notices a file that is no longer the on
 in a private temporary directory next to its final path and moved into place at the end.
 
 The bundled binary writes the tar (`zstd-extract --create`) when it is available, PHP otherwise. Both produce
-the same bytes. The constructor takes the same `$cacheDir`, `$bundledPath`, `$zstdCliPath` and `$binaryDownloader`
+the same bytes. The constructor takes the same `$cacheDir`, `$binaryPath`, `$zstdCliPath` and `$binaryDownloader`
 as `Extractor`, and `$methods` to choose between `Archiver::METHOD_BUNDLED` and `Archiver::METHOD_PHP`.
 
 Methods
@@ -294,8 +295,8 @@ keep the bundled binary available, install it beforehand:
 $path = Extractor::installBinary($dir); // $dir/zstd-extract-<platform>, pass a name from getBinaryNames() for another platform
 ```
 
-It is looked up at the path in the `COMPOSER_ZSTD_BINARY` environment variable (a file, or the directory it is
-in), then next to the running phar, and runs in place from there. It is only used when its SHA-256 matches
+It is looked up at `$binaryPath`, at the path in the `COMPOSER_ZSTD_BINARY` environment variable (either can be
+the file or the directory it is in), then next to the running phar, and runs in place from there. It is only used when its SHA-256 matches
 `bin/SHA256SUMS` of the running version, so an outdated one is ignored and has to be installed again after an
 update. Its location is not checked any further: anyone able to write there or to set the variable can replace
 the phar or the process's environment as well.

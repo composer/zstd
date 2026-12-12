@@ -55,7 +55,7 @@ final class NativeExtractor
 
     /**
      * @param string|null                             $cacheDir   where the binary may be copied when it cannot run in place
-     * @param string|null                             $binaryPath overrides the bundled binary
+     * @param string|null                             $binaryPath overrides the bundled binary, without any check (for tests)
      * @param (callable(string, string): string)|null $downloader fetches the binary when it is not shipped, given its
      *                                                            file name and SHA-256; returns its contents
      * @param list<string>|null                       $installedPaths pre-installed binaries to look for, defaults to
@@ -351,20 +351,22 @@ final class NativeExtractor
 
     /**
      * Where a binary may be pre-installed, for when the cache directory cannot be written to (read-only
-     * filesystems): the COMPOSER_ZSTD_BINARY environment variable, then next to the running phar.
+     * filesystems): $path, the COMPOSER_ZSTD_BINARY environment variable, then next to the running phar.
      *
+     * @param string|null $path a binary or the directory it is in
      * @return list<string>
      */
-    public static function installedCandidates(): array
+    public static function installedCandidates(?string $path = null): array
     {
         $name = self::getPlatformBinaryName();
         if ($name === null) {
             return [];
         }
         $paths = [];
-        $env = self::env(self::ENV_BINARY);
-        if ($env !== null) {
-            $paths[] = is_dir($env) ? rtrim($env, '/\\').'/'.$name : $env;
+        foreach ([$path, self::env(self::ENV_BINARY)] as $given) {
+            if ($given !== null) {
+                $paths[] = is_dir($given) ? rtrim($given, '/\\').'/'.$name : $given;
+            }
         }
         $phar = strpos(__FILE__, 'phar://') === 0 && class_exists('Phar') ? \Phar::running(false) : '';
         if ($phar !== '') {

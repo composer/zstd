@@ -38,11 +38,11 @@ final class Archiver
     /**
      * @param string|null               $cacheDir    see Extractor
      * @param list<self::METHOD_*>|null $methods     methods to write the tar with, in order (defaults to METHODS)
-     * @param string|null               $bundledPath overrides the bundled binary
+     * @param string|null               $binaryPath  see Extractor
      * @param string|null               $zstdCliPath zstd executable to use instead of looking it up in PATH
      * @param (callable(string $name, string $sha256): string)|null $binaryDownloader see Extractor
      */
-    public function __construct(?string $cacheDir = null, ?array $methods = null, ?string $bundledPath = null, ?string $zstdCliPath = null, ?callable $binaryDownloader = null)
+    public function __construct(?string $cacheDir = null, ?array $methods = null, ?string $binaryPath = null, ?string $zstdCliPath = null, ?callable $binaryDownloader = null)
     {
         foreach ($methods ?? [] as $method) {
             if (!\in_array($method, self::METHODS, true)) {
@@ -50,7 +50,7 @@ final class Archiver
             }
         }
         $this->methods = $methods ?? self::METHODS;
-        $this->bundled = new NativeExtractor($cacheDir, $bundledPath, $binaryDownloader);
+        $this->bundled = new NativeExtractor($cacheDir, null, $binaryDownloader, $binaryPath !== null ? NativeExtractor::installedCandidates($binaryPath) : null);
         $this->cli = new ZstdCli($zstdCliPath);
     }
 

@@ -79,7 +79,7 @@ class ExtractionTest extends TestCase
         if ($binary === null) {
             self::markTestSkipped('No bundled binary available');
         }
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $binary);
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $binary);
         $extraction = $extractor->prepare($this->writeArchive((new TarBuilder())->file('a', 'x')->zst()), $this->tmp.'/dest');
         $extraction->complete(127, '', 'exec format error');
         self::assertSame(Extractor::METHOD_PHP, $extractor->getLastMethod());
@@ -96,7 +96,7 @@ class ExtractionTest extends TestCase
         if ($binary === null) {
             self::markTestSkipped('No bundled binary available');
         }
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $binary);
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $binary);
         $extraction = $extractor->prepare($this->writeArchive((new TarBuilder())->file('a', 'x')->zst()), $this->tmp.'/dest');
         try {
             $extraction->complete(143, '', '');
@@ -133,7 +133,7 @@ class ExtractionTest extends TestCase
 
     public function testPrepareValidatesBeforeCreatingAnything(): void
     {
-        $extractor = new Extractor(null, [Extractor::METHOD_BUNDLED], $this->tmp.'/missing');
+        $extractor = self::newExtractor(null, [Extractor::METHOD_BUNDLED], $this->tmp.'/missing');
         try {
             $extractor->prepare($this->writeArchive((new TarBuilder())->file('a')->zst()), $this->tmp.'/dest');
             self::fail('Expected an exception');

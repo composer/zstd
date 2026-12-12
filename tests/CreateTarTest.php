@@ -121,11 +121,11 @@ class CreateTarTest extends TestCase
     private function writer(string $writer): Archiver
     {
         if ($writer !== Archiver::METHOD_BUNDLED) {
-            return new Archiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, self::zstdCli());
+            return self::newArchiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, self::zstdCli());
         }
         $this->requireCreate();
 
-        return new Archiver($this->tmp.'/cache', [Archiver::METHOD_BUNDLED], self::bundledBinary(), self::zstdCli());
+        return self::newArchiver($this->tmp.'/cache', [Archiver::METHOD_BUNDLED], self::bundledBinary(), self::zstdCli());
     }
 
     private function writeTar(string $writer, string $src, string $out): void
@@ -173,7 +173,7 @@ class CreateTarTest extends TestCase
     public function testCreateRequiresZstd(): void
     {
         mkdir($this->tmp.'/src');
-        $archiver = new Archiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, $this->tmp.'/missing-zstd');
+        $archiver = self::newArchiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, $this->tmp.'/missing-zstd');
         self::assertFalse($archiver->canCompress());
         try {
             $archiver->create($this->tmp.'/src', $this->tmp.'/out.tar.zst');
@@ -463,9 +463,9 @@ class CreateTarTest extends TestCase
         chmod($shim, 0755);
         if ($writer === Archiver::METHOD_BUNDLED) {
             $this->requireCreate();
-            $archiver = new Archiver($this->tmp.'/cache', [Archiver::METHOD_BUNDLED], self::bundledBinary(), $shim);
+            $archiver = self::newArchiver($this->tmp.'/cache', [Archiver::METHOD_BUNDLED], self::bundledBinary(), $shim);
         } else {
-            $archiver = new Archiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, $shim);
+            $archiver = self::newArchiver($this->tmp.'/cache', [Archiver::METHOD_PHP], null, $shim);
         }
         mkdir($this->tmp.'/src');
         file_put_contents($this->tmp.'/src/a', 'data');

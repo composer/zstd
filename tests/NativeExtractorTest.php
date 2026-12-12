@@ -35,7 +35,7 @@ class NativeExtractorTest extends TestCase
 
     public function testFallsBackToPhpWhenBinaryIsMissing(): void
     {
-        $extractor = new Extractor(null, [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/missing');
+        $extractor = self::newExtractor(null, [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/missing');
         $extractor->extract($this->archive(), $this->tmp.'/dest');
         self::assertSame('php', $extractor->getLastMethod());
         self::assertStringContainsString('does not exist', (string) ($extractor->getUnavailableReasons()[Extractor::METHOD_BUNDLED] ?? ''));
@@ -49,7 +49,7 @@ class NativeExtractorTest extends TestCase
         }
         file_put_contents($this->tmp.'/garbage', str_repeat("\x7fELF garbage", 10));
         chmod($this->tmp.'/garbage', 0755);
-        $extractor = new Extractor(null, [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/garbage');
+        $extractor = self::newExtractor(null, [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/garbage');
         $extractor->extract($this->archive(), $this->tmp.'/dest');
         self::assertSame('php', $extractor->getLastMethod());
         self::assertSame(['a' => 'file:hello'], self::tree($this->tmp.'/dest'));
@@ -65,7 +65,7 @@ class NativeExtractorTest extends TestCase
         }
         file_put_contents($this->tmp.'/killed', "#!/bin/sh\n[ \"\$1\" = --version ] && echo 'zstd-extract 0' && exit 0\nkill -HUP \$\$\n");
         chmod($this->tmp.'/killed', 0755);
-        $extractor = new Extractor(null, [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/killed');
+        $extractor = self::newExtractor(null, [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/killed');
         try {
             $extractor->extract($this->archive(), $this->tmp.'/dest');
             self::fail('Expected an exception');
@@ -90,14 +90,14 @@ class NativeExtractorTest extends TestCase
 
             return (string) file_get_contents($binary);
         };
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], $this->tmp.'/'.$name, null, Extractor::DEFAULT_MAX_SIZE, $downloader);
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], $this->tmp.'/'.$name, null, Extractor::DEFAULT_MAX_SIZE, $downloader);
         $extractor->extract($this->archive(), $this->tmp.'/dest');
         self::assertSame(Extractor::METHOD_BUNDLED, $extractor->getLastMethod());
         self::assertSame([[$name, hash_file('sha256', $binary)]], $calls);
         self::assertCount(1, self::glob($this->tmp.'/cache/zstd/*-'.$name));
 
         // the verified copy is reused
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], $this->tmp.'/'.$name, null, Extractor::DEFAULT_MAX_SIZE, $downloader);
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], $this->tmp.'/'.$name, null, Extractor::DEFAULT_MAX_SIZE, $downloader);
         $extractor->extract($this->archive(), $this->tmp.'/dest2');
         self::assertCount(1, $calls);
     }
@@ -134,6 +134,26 @@ class NativeExtractorTest extends TestCase
             self::assertSame($path, $native->getCommand('a', 'b', 1)[0]);
         }
         self::assertFalse(file_exists($this->tmp.'/cache'));
+    }
+
+    public function testBinaryPathIsOnlyUsedWhenItMatchesItsHash(): void
+    {
+        if (strpos(__FILE__, 'phar://') === 0 || !is_executable(\dirname(__DIR__).'/bin/'.$this->requireListedBinary())) {
+            self::markTestSkipped('The bundled binary has to run in place for this test');
+        }
+        $name = $this->requireListedBinary();
+        $path = Extractor::installBinary($this->tmp);
+        self::assertSame([$path], \array_slice(NativeExtractor::installedCandidates($this->tmp), 0, 1));
+        self::assertSame([$path], \array_slice(NativeExtractor::installedCandidates($path), 0, 1));
+
+        // anything else given as the path never runs, the bundled binary does
+        $fake = Filesystem::isWindows() ? 'not the binary' : "#!/bin/sh\necho 'zstd-extract 0'\n";
+        file_put_contents($path, $fake);
+        chmod($path, 0755);
+        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], $path);
+        $extractor->extract($this->archive(), $this->tmp.'/dest');
+        self::assertSame(['a' => 'file:hello'], self::tree($this->tmp.'/dest'));
+        self::assertSame(\dirname(__DIR__).'/bin/'.$name, $extractor->prepare($this->archive(), $this->tmp.'/dest2')->getCommand()[0] ?? null);
     }
 
     public function testInstalledBinaryIsFoundThroughTheEnvironment(): void
@@ -232,7 +252,7 @@ class NativeExtractorTest extends TestCase
     public function testBadDownloadFallsBack(callable $downloader, string $reason): void
     {
         $name = (string) NativeExtractor::getPlatformBinaryName();
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/'.$name, null, Extractor::DEFAULT_MAX_SIZE, $downloader);
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/'.$name, null, Extractor::DEFAULT_MAX_SIZE, $downloader);
         $extractor->extract($this->archive(), $this->tmp.'/dest');
         self::assertSame(Extractor::METHOD_PHP, $extractor->getLastMethod());
         self::assertStringContainsString($reason, $extractor->getUnavailableReasons()[Extractor::METHOD_BUNDLED] ?? '');
@@ -241,7 +261,7 @@ class NativeExtractorTest extends TestCase
 
     public function testRunsInPlace(): void
     {
-        $extractor = new Extractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], $this->requireBinary());
+        $extractor = self::newExtractor($this->tmp.'/cache', [Extractor::METHOD_BUNDLED], $this->requireBinary());
         $extractor->extract($this->archive(), $this->tmp.'/dest');
         self::assertSame(Extractor::METHOD_BUNDLED, $extractor->getLastMethod());
         self::assertFalse(is_dir($this->tmp.'/cache'), 'no copy is made');
@@ -256,7 +276,7 @@ class NativeExtractorTest extends TestCase
         $source = 'file://'.$binary;
         $cache = $this->tmp.'/cache';
 
-        $extractor = new Extractor($cache, [Extractor::METHOD_BUNDLED], $source);
+        $extractor = self::newExtractor($cache, [Extractor::METHOD_BUNDLED], $source);
         $extractor->extract($this->archive(), $this->tmp.'/dest1');
         self::assertSame(Extractor::METHOD_BUNDLED, $extractor->getLastMethod());
 
@@ -269,7 +289,7 @@ class NativeExtractorTest extends TestCase
 
         // a tampered copy is detected and replaced
         file_put_contents($copies[0], 'tampered');
-        $extractor = new Extractor($cache, [Extractor::METHOD_BUNDLED], $source);
+        $extractor = self::newExtractor($cache, [Extractor::METHOD_BUNDLED], $source);
         $extractor->extract($this->archive(), $this->tmp.'/dest2');
         self::assertSame(hash_file('sha256', $binary), hash_file('sha256', $copies[0]));
     }
@@ -285,7 +305,7 @@ class NativeExtractorTest extends TestCase
         mkdir($this->tmp.'/real');
         symlink($this->tmp.'/real', $this->tmp.'/link');
 
-        $extractor = new Extractor($this->tmp.'/link', [Extractor::METHOD_BUNDLED], 'file://'.$this->requireBinary());
+        $extractor = self::newExtractor($this->tmp.'/link', [Extractor::METHOD_BUNDLED], 'file://'.$this->requireBinary());
         $command = $extractor->prepare($this->archive(), $this->tmp.'/dest')->getCommand();
 
         self::assertNotNull($command);
@@ -301,7 +321,7 @@ class NativeExtractorTest extends TestCase
             self::markTestSkipped('Linux only');
         }
         $cache = $this->tmp.'/cache';
-        $extractor = new Extractor($cache, [Extractor::METHOD_BUNDLED], 'file://'.$this->requireBinary());
+        $extractor = self::newExtractor($cache, [Extractor::METHOD_BUNDLED], 'file://'.$this->requireBinary());
         $extractor->extract($this->archive(), $this->tmp.'/dest1');
 
         $copies = self::glob($cache.'/zstd/*');
@@ -346,7 +366,7 @@ class NativeExtractorTest extends TestCase
             self::markTestSkipped('POSIX only');
         }
         $source = 'file://'.$this->requireBinary();
-        $extractor = new Extractor($setup($this->tmp), [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $source);
+        $extractor = self::newExtractor($setup($this->tmp), [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $source);
         $extractor->extract($this->archive(), $this->tmp.'/dest');
         self::assertSame('php', $extractor->getLastMethod());
         self::assertArrayHasKey(Extractor::METHOD_BUNDLED, $extractor->getUnavailableReasons());
@@ -405,18 +425,18 @@ class NativeExtractorTest extends TestCase
 
     public function testAvailableMethods(): void
     {
-        $extractor = new Extractor(null, [Extractor::METHOD_ZSTD_CLI, Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/missing', $this->tmp.'/missing-zstd');
+        $extractor = self::newExtractor(null, [Extractor::METHOD_ZSTD_CLI, Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], $this->tmp.'/missing', $this->tmp.'/missing-zstd');
         self::assertSame([Extractor::METHOD_PHP], $extractor->getAvailableMethods());
         self::assertSame([Extractor::METHOD_ZSTD_CLI, Extractor::METHOD_BUNDLED], array_keys($extractor->getUnavailableReasons()));
 
-        $extractor = new Extractor($this->tmp.'/cache', null, self::bundledBinary(), self::zstdCli());
+        $extractor = self::newExtractor($this->tmp.'/cache', null, self::bundledBinary(), self::zstdCli());
         $expected = array_values(array_intersect($extractor->getMethodOrder(), self::availableMethods()));
         self::assertSame($expected, $extractor->getAvailableMethods());
     }
 
     public function testBundledComesFirstAndDecidingCopiesNothing(): void
     {
-        $extractor = new Extractor($this->tmp.'/cache', null, 'file://'.$this->requireBinary());
+        $extractor = self::newExtractor($this->tmp.'/cache', null, 'file://'.$this->requireBinary());
         self::assertSame([Extractor::METHOD_BUNDLED, Extractor::METHOD_EXT_ZSTD, Extractor::METHOD_ZSTD_CLI, Extractor::METHOD_PHP], $extractor->getMethodOrder());
         self::assertFalse(is_dir($this->tmp.'/cache'));
     }
@@ -431,7 +451,7 @@ class NativeExtractorTest extends TestCase
         }
         mkdir($this->tmp.'/shared');
         chmod($this->tmp.'/shared', 0777);
-        $extractor = new Extractor($this->tmp.'/shared/cache', null, 'file://'.$this->requireBinary(), $this->tmp.'/missing-zstd');
+        $extractor = self::newExtractor($this->tmp.'/shared/cache', null, 'file://'.$this->requireBinary(), $this->tmp.'/missing-zstd');
         $extraction = $extractor->prepare($this->archive(), $this->tmp.'/dest');
         self::assertNotSame(Extractor::METHOD_BUNDLED, $extraction->getMethod());
         self::assertArrayHasKey(Extractor::METHOD_BUNDLED, $extractor->getUnavailableReasons());
@@ -447,7 +467,7 @@ class NativeExtractorTest extends TestCase
         }
         mkdir($this->tmp.'/shared');
         chmod($this->tmp.'/shared', 0777);
-        $extractor = new Extractor($this->tmp.'/shared/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], 'file://'.$this->requireBinary());
+        $extractor = self::newExtractor($this->tmp.'/shared/cache', [Extractor::METHOD_BUNDLED, Extractor::METHOD_PHP], 'file://'.$this->requireBinary());
         $extractor->extract($this->archive(), $this->tmp.'/dest');
         self::assertSame(Extractor::METHOD_PHP, $extractor->getLastMethod());
         self::assertStringContainsString('writable by other users', $extractor->getUnavailableReasons()[Extractor::METHOD_BUNDLED]);
